@@ -1,0 +1,344 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  displayName  String?
+  region       String?
+  timezone     String?
+  consentFlags Json?
+  preferences  Json? // AI personalization preferences
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Panic attack management
+  panicSessions PanicSession[]
+  contextCards  ContextCard[]
+
+  // Daily anxiety management
+  dailyResponses  DailyResponse[]
+  generatedQuotes GeneratedQuote[]
+
+  // Exercise tracking
+  exerciseSessions ExerciseSession[]
+
+  // Program progress
+  programProgress UserProgramProgress[]
+
+  // Support network
+  supportConnections SupportConnection[]
+  sharedContent      SharedContent[]
+  receivedShares     SharedContent[]     @relation("SharedWithUser")
+
+  // AI insights
+  insights              Insight[]
+  UserKnowledgeProgress UserKnowledgeProgress[]
+
+  @@index([email])
+}
+
+// ===== PANIC ATTACK MANAGEMENT =====
+
+model PanicSession {
+  id               String    @id @default(cuid())
+  userId           String
+  startedAt        DateTime  @default(now())
+  endedAt          DateTime?
+  duration         Int? // in seconds
+  peakIntensity    Int? // 1-10 scale
+  triggerTags      String[]
+  location         String?
+  notes            String?
+  audioUrl         String? // voice session recording
+  transcript       String? // AI-generated transcript
+  aiSummary        String? // AI-generated session summary
+  contextExtracted Json? // extracted context for future sessions
+
+  user         User          @relation(fields: [userId], references: [id])
+  contextCards ContextCard[]
+
+  @@index([userId, startedAt])
+}
+
+model ContextCard {
+  id         String    @id @default(cuid())
+  userId     String
+  sessionId  String? // optional - can be created from multiple sessions
+  title      String
+  summary    String
+  category   String // e.g., "trigger", "coping_strategy", "personal_insight"
+  confidence Float? // AI confidence score
+  isActive   Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+
+  user    User          @relation(fields: [userId], references: [id])
+  session PanicSession? @relation(fields: [sessionId], references: [id])
+
+  @@index([userId, category, isActive])
+}
+
+// ===== DAILY ANXIETY MANAGEMENT =====
+
+model DailyQuestion {
+  id         String  @id @default(cuid())
+  text       String
+  category   String // e.g., "mood", "anxiety_level", "triggers", "gratitude"
+  orderIndex Int
+  isActive   Boolean @default(true)
+
+  responses DailyResponse[]
+
+  @@unique([orderIndex, isActive])
+}
+
+model DailyResponse {
+  id         String   @id @default(cuid())
+  userId     String
+  questionId String
+  response   String
+  moodRating Int? // 1-10 scale if applicable
+  timestamp  DateTime @default(now())
+
+  user     User             @relation(fields: [userId], references: [id])
+  question DailyQuestion    @relation(fields: [questionId], references: [id])
+  quotes   GeneratedQuote[]
+
+  @@unique([userId, questionId, timestamp(sort: Desc)])
+  @@index([userId, timestamp])
+}
+
+model GeneratedQuote {
+  id         String    @id @default(cuid())
+  userId     String
+  responseId String
+  quote      String
+  source     String? // author or source
+  relevance  Float? // AI-calculated relevance score
+  createdAt  DateTime  @default(now())
+  viewedAt   DateTime?
+  isLiked    Boolean   @default(false)
+
+  user     User          @relation(fields: [userId], references: [id])
+  response DailyResponse @relation(fields: [responseId], references: [id])
+
+  @@index([userId, createdAt])
+}
+
+// ===== EXERCISES =====
+
+enum ExerciseType {
+  breathing
+  sensory
+  mindfulness
+  grounding
+}
+
+model Exercise {
+  id              String       @id @default(cuid())
+  name            String
+  description     String
+  type            ExerciseType
+  duration        Int? // in seconds
+  instructions    Json // step-by-step instructions
+  difficultyLevel Int // 1-5 scale
+  tags            String[]
+  audioUrl        String? // guided audio
+  isActive        Boolean      @default(true)
+
+  sessions ExerciseSession[]
+
+  @@index([type, isActive])
+}
+
+model ExerciseSession {
+  id                  String    @id @default(cuid())
+  userId              String
+  exerciseId          String
+  startedAt           DateTime  @default(now())
+  completedAt         DateTime?
+  duration            Int? // actual duration in seconds
+  effectivenessRating Int? // 1-10 how helpful it was
+  notes               String?
+  moodBefore          Int? // 1-10 scale
+  moodAfter           Int? // 1-10 scale
+
+  user     User     @relation(fields: [userId], references: [id])
+  exercise Exercise @relation(fields: [exerciseId], references: [id])
+
+  @@index([userId, startedAt])
+}
+
+// ===== LEARNING & KNOWLEDGE BASE =====
+
+model KnowledgeArticle {
+  id          String   @id @default(cuid())
+  title       String
+  content     String
+  summary     String?
+  category    String // e.g., "anxiety", "panic", "breathing", "mindfulness"
+  tags        String[]
+  readTime    Int? // estimated minutes
+  difficulty  Int // 1-5 scale
+  isPublished Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  progress UserKnowledgeProgress[]
+
+  @@index([category, isPublished])
+}
+
+model UserKnowledgeProgress {
+  id          String    @id @default(cuid())
+  userId      String
+  articleId   String
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  progress    Float     @default(0) // 0-1 scale
+
+  user    User             @relation(fields: [userId], references: [id])
+  article KnowledgeArticle @relation(fields: [articleId], references: [id])
+
+  @@unique([userId, articleId])
+  @@index([userId, completedAt])
+}
+
+// ===== 33-DAY PROGRAM =====
+
+model Program {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  description String
+  totalDays   Int     @default(33)
+  isActive    Boolean @default(true)
+
+  steps    ProgramStep[]
+  progress UserProgramProgress[]
+}
+
+enum StepType {
+  lesson
+  exercise
+  reflection
+  challenge
+  assessment
+}
+
+model ProgramStep {
+  id            String   @id @default(cuid())
+  programId     String
+  dayNumber     Int // 1-33
+  title         String
+  description   String
+  type          StepType
+  content       Json // flexible content structure
+  estimatedTime Int? // in minutes
+  isRequired    Boolean  @default(true)
+
+  program  Program               @relation(fields: [programId], references: [id])
+  progress UserProgramProgress[]
+
+  @@unique([programId, dayNumber])
+}
+
+model UserProgramProgress {
+  id          String    @id @default(cuid())
+  userId      String
+  programId   String
+  stepId      String
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+  data        Json? // user's responses/completion data
+  rating      Int? // 1-5 how helpful was this step
+  notes       String?
+
+  user    User        @relation(fields: [userId], references: [id])
+  program Program     @relation(fields: [programId], references: [id])
+  step    ProgramStep @relation(fields: [stepId], references: [id])
+
+  @@unique([userId, stepId])
+  @@index([userId, programId, completedAt])
+}
+
+// ===== SUPPORT CIRCLE =====
+
+model SupportConnection {
+  id          String    @id @default(cuid())
+  userId      String // the user who initiated
+  email       String // friend's email
+  displayName String? // friend's name
+  status      String // "pending", "accepted", "blocked"
+  createdAt   DateTime  @default(now())
+  acceptedAt  DateTime?
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([userId, email])
+  @@index([email, status])
+}
+
+enum ShareType {
+  achievement
+  quote
+  exercise_completion
+  program_milestone
+  custom_message
+}
+
+model SharedContent {
+  id           String    @id @default(cuid())
+  userId       String // who shared
+  sharedWithId String? // specific friend, null for support circle
+  type         ShareType
+  title        String
+  content      Json // flexible content structure
+  isPrivate    Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  viewedAt     DateTime?
+
+  user       User  @relation(fields: [userId], references: [id])
+  sharedWith User? @relation("SharedWithUser", fields: [sharedWithId], references: [id])
+
+  @@index([userId, createdAt])
+  @@index([sharedWithId, viewedAt])
+}
+
+// ===== AI INSIGHTS =====
+
+enum InsightType {
+  weekly_summary
+  pattern_recognition
+  progress_analysis
+  recommendation
+  trigger_analysis
+  improvement_suggestion
+}
+
+model Insight {
+  id          String      @id @default(cuid())
+  userId      String
+  type        InsightType
+  title       String
+  content     String
+  data        Json? // supporting data/metrics
+  confidence  Float? // AI confidence score
+  priority    Int         @default(0) // higher = more important
+  isRead      Boolean     @default(false)
+  isDismissed Boolean     @default(false)
+  createdAt   DateTime    @default(now())
+  validUntil  DateTime? // when insight becomes stale
+
+  user User @relation(fields: [userId], references: [id])
+
+  @@index([userId, type, createdAt])
+  @@index([userId, isRead, priority])
+}
