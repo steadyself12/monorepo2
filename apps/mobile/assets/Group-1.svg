@@ -1,0 +1,27 @@
+<svg width="393" height="399" viewBox="0 0 393 399" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g filter="url(#filter0_dfg_135_21881)">
+<path d="M196.5 299.5C251.728 299.5 296.5 254.728 296.5 199.5C296.5 144.272 251.728 99.5 196.5 99.5C141.272 99.5 96.5 144.272 96.5 199.5C96.5 254.728 141.272 299.5 196.5 299.5Z" fill="url(#paint0_linear_135_21881)"/>
+</g>
+<defs>
+<filter id="filter0_dfg_135_21881" x="-3.5" y="-0.5" width="400" height="400" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+<feFlood flood-opacity="0" result="BackgroundImageFix"/>
+<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
+<feOffset dy="4"/>
+<feGaussianBlur stdDeviation="2"/>
+<feComposite in2="hardAlpha" operator="out"/>
+<feColorMatrix type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.25 0"/>
+<feBlend mode="normal" in2="BackgroundImageFix" result="effect1_dropShadow_135_21881"/>
+<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow_135_21881" result="shape"/>
+<feGaussianBlur stdDeviation="33.25" result="effect2_foregroundBlur_135_21881"/>
+<feTurbulence type="fractalNoise" baseFrequency="1.25 1.25" numOctaves="3" seed="9140" />
+<feDisplacementMap in="effect2_foregroundBlur_135_21881" scale="200" xChannelSelector="R" yChannelSelector="G" result="displacedImage" width="100%" height="100%" />
+<feMerge result="effect3_texture_135_21881">
+<feMergeNode in="displacedImage"/>
+</feMerge>
+</filter>
+<linearGradient id="paint0_linear_135_21881" x1="196.5" y1="99.5" x2="196.5" y2="299.5" gradientUnits="userSpaceOnUse">
+<stop stop-color="#49A3FF"/>
+<stop offset="1" stop-color="#A38DF2"/>
+</linearGradient>
+</defs>
+</svg>
