@@ -5,3 +5,5 @@ dist
 *.log
 coverage
 .nyc_output
+.mcp.json
+package-lock.json

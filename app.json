@@ -1,0 +1,19 @@
+{
+  "expo": {
+    "extra": {
+      "eas": {
+        "projectId": "2c53f88c-c28d-4a9e-b217-2013df730142"
+      }
+    },
+    "owner": "steadyself-org",
+    "android": {
+      "package": "com.steadyselforg.steadyself"
+    },
+    "ios": {
+      "bundleIdentifier": "com.steadyselforg.steadyself",
+      "infoPlist": {
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    }
+  }
+}
