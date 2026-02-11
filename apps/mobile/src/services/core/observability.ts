@@ -6,10 +6,25 @@
  * Sends data to Supabase in production.
  */
 import { Platform } from 'react-native';
-import * as Device from 'expo-device';
-import Constants from 'expo-constants';
 import { supabase } from '../../../lib/supabase';
 import { LogEntry, getQueuedLogs, clearLogQueue } from './logger';
+
+// Lazy load expo modules to avoid crashes when native modules aren't available
+function getDeviceModule() {
+  try {
+    return require('expo-device');
+  } catch {
+    return null;
+  }
+}
+
+function getConstants() {
+  try {
+    return require('expo-constants').default;
+  } catch {
+    return { expoConfig: { version: '1.0.0' } };
+  }
+}
 
 // ============================================
 // Types
@@ -62,6 +77,7 @@ class ObservabilityService {
 
   constructor() {
     this.sessionId = this.generateSessionId();
+    const Constants = getConstants();
     this.appVersion = Constants.expoConfig?.version || '1.0.0';
     this.deviceInfo = this.getDeviceInfo();
   }
@@ -91,13 +107,14 @@ class ObservabilityService {
    * Get device information
    */
   private getDeviceInfo(): DeviceInfo {
+    const Device = getDeviceModule();
     return {
       platform: Platform.OS,
       osVersion: Platform.Version?.toString() || null,
-      deviceName: Device.deviceName,
-      deviceModel: Device.modelName,
-      isDevice: Device.isDevice,
-      brand: Device.brand,
+      deviceName: Device?.deviceName || null,
+      deviceModel: Device?.modelName || null,
+      isDevice: Device?.isDevice ?? false,
+      brand: Device?.brand || null,
     };
   }
 

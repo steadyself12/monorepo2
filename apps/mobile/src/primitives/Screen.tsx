@@ -7,7 +7,6 @@
 import React from 'react';
 import {
   View,
-  SafeAreaView,
   StatusBar,
   StatusBarStyle,
   KeyboardAvoidingView,
@@ -15,6 +14,7 @@ import {
   ViewStyle,
   StyleProp,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { colors } from './colors';
 
 // ============================================

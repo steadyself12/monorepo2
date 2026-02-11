@@ -6,7 +6,8 @@
  * Based on Figma design: node 30-2232
  */
 import React, { useEffect } from 'react';
-import { SafeAreaView, StatusBar, ActivityIndicator } from 'react-native';
+import { StatusBar, ActivityIndicator } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Flex,
   Row,

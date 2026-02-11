@@ -6,6 +6,7 @@
 import React, { useEffect, useRef } from 'react';
 import { useFonts } from 'expo-font';
 import * as SplashScreen from 'expo-splash-screen';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import {
   DMSerifDisplay_400Regular,
   DMSerifDisplay_400Regular_Italic,
@@ -92,12 +93,14 @@ export default function App() {
   };
 
   return (
-    <ErrorBoundary>
-      <OnboardingFlow
-        onComplete={handleComplete}
-        // Always start at splash - OnboardingFlow handles auth-based routing
-        initialStep="splash"
-      />
-    </ErrorBoundary>
+    <SafeAreaProvider>
+      <ErrorBoundary>
+        <OnboardingFlow
+          onComplete={handleComplete}
+          // Always start at splash - OnboardingFlow handles auth-based routing
+          initialStep="splash"
+        />
+      </ErrorBoundary>
+    </SafeAreaProvider>
   );
 }

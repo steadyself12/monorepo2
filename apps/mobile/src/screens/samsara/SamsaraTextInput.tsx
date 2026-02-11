@@ -12,12 +12,12 @@ import {
   Platform,
   Keyboard,
   Pressable,
-  SafeAreaView,
   StatusBar,
   View,
   ScrollView,
   ActivityIndicator,
 } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   Row,
   Flex,
