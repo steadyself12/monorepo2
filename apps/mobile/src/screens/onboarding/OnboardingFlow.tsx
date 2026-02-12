@@ -87,7 +87,9 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   // Track auth state for detecting changes
   const wasAuthenticated = useRef(isAuthenticated);
   // Track if user started signup flow AND was not authenticated when they started
-  const isNewSignup = useRef(false);
+  const [isNewSignup, setIsNewSignup] = useState(false);
+  // Track pending email for verification
+  const [pendingEmail, setPendingEmail] = useState('');
 
   // Handle auth state changes
   useEffect(() => {
@@ -97,20 +99,25 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       isAuthenticated,
       wasAuthenticated: wasAuthenticated.current,
       authJustBecameTrue,
-      isNewSignup: isNewSignup.current,
+      isNewSignup,
       isLoginFlow,
       currentStep,
     });
 
     if (authJustBecameTrue) {
       // User just became authenticated
-      if (isNewSignup.current) {
-        // New signup - handle OAuth case (email signup navigates via onSubmit)
+      if (isNewSignup) {
+        // New signup flow
         if (currentStep === 'signUpOptions') {
+          // OAuth signup - go to terms
           console.log('[OnboardingFlow] OAuth signup complete, going to terms');
           setCurrentStep('termsPrivacy');
+        } else if (currentStep === 'emailVerification') {
+          // Email verified via deep link - go to terms
+          console.log('[OnboardingFlow] Email verified, going to terms');
+          setCurrentStep('termsPrivacy');
         }
-        // For email signup at 'emailSignUp' step, onSubmit will navigate to emailVerification
+        // For email signup at 'emailSignUp' step, onSubmit will navigate appropriately
       } else if (isLoginFlow) {
         // Login flow - go to home
         console.log('[OnboardingFlow] Login complete, going to home');
@@ -119,7 +126,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         // Unexpected auth change (shouldn't happen in normal flow)
         console.log('[OnboardingFlow] Unexpected auth change');
       }
-    } else if (isAuthenticated && !isNewSignup.current && !isLoginFlow) {
+    } else if (isAuthenticated && !isNewSignup && !isLoginFlow) {
       // Already authenticated user (app restart with session)
       const hasCompletedOnboarding = profile?.consent_flags?.dataCollection === true;
 
@@ -133,7 +140,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     }
 
     wasAuthenticated.current = isAuthenticated;
-  }, [isAuthenticated, currentStep, profile, isLoginFlow]);
+  }, [isAuthenticated, currentStep, profile, isLoginFlow, isNewSignup]);
 
   // Computed values for HomeScreen
   const currentDay = programProgress?.currentDay || 1;
@@ -196,24 +203,32 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     setCurrentStep('signUpOptions');
     setIsLoginFlow(false);
     // Only mark as new signup if user is NOT already authenticated
-    isNewSignup.current = !isAuthenticated;
+    setIsNewSignup(!isAuthenticated);
   };
 
   const handleHaveAccount = () => {
     setCurrentStep('signInOptions');
     setIsLoginFlow(true);
-    isNewSignup.current = false;
+    setIsNewSignup(false);
   };
 
   const handleEmailSignUp = () => {
     setCurrentStep('emailSignUp');
   };
 
-  const handleEmailSubmit = (submittedEmail: string) => {
+  const handleEmailSubmit = (submittedEmail: string, requiresEmailVerification: boolean) => {
     // Auth is handled in the OnboardingEmailSignUp component
     // This is called after successful signup
     setEmail(submittedEmail);
-    setCurrentStep('emailVerification');
+    setPendingEmail(submittedEmail);
+
+    if (requiresEmailVerification) {
+      // Email confirmation is required - show verification screen
+      setCurrentStep('emailVerification');
+    } else {
+      // Email confirmation disabled (e.g., local dev) - skip to terms
+      setCurrentStep('termsPrivacy');
+    }
   };
 
   const handleEmailVerificationContinue = () => {
@@ -257,13 +272,13 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   };
 
   const handleEnableMicSkip = () => {
-    isNewSignup.current = false; // Onboarding complete
+    setIsNewSignup(false); // Onboarding complete
     setCurrentStep('home');
   };
 
   const handleEnableMicEnable = () => {
     // Request microphone permission
-    isNewSignup.current = false; // Onboarding complete
+    setIsNewSignup(false); // Onboarding complete
     setCurrentStep('home');
   };
 
@@ -373,8 +388,9 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     case 'emailVerification':
       return (
         <OnboardingEmailVerification
+          email={pendingEmail || email}
           onBack={handleBack}
-          onSendLink={handleEmailVerificationContinue}
+          onContinue={handleEmailVerificationContinue}
         />
       );
 

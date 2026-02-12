@@ -25,8 +25,8 @@ import { useAuth } from '../../services/auth';
 export interface OnboardingEmailSignUpProps {
   /** Called when back is pressed */
   onBack?: () => void;
-  /** Called when form is submitted */
-  onSubmit?: (email: string, password: string) => void;
+  /** Called when form is submitted successfully */
+  onSubmit?: (email: string, requiresEmailVerification: boolean) => void;
   /** Initial email value */
   initialEmail?: string;
   /** Initial password value */
@@ -54,7 +54,7 @@ export const OnboardingEmailSignUp: React.FC<OnboardingEmailSignUpProps> = ({
     const result = await signUpWithEmail({ email, password });
 
     if (result.success) {
-      onSubmit?.(email, password);
+      onSubmit?.(email, result.requiresEmailVerification);
     } else {
       setError(result.error || 'Sign up failed');
     }

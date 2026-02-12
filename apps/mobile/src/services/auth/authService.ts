@@ -218,6 +218,8 @@ class AuthService {
           data: {
             display_name: displayName,
           },
+          // Redirect to app after email verification
+          emailRedirectTo: 'steadyself://auth/callback',
         },
       });
 

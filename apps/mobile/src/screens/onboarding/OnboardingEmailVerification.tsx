@@ -4,8 +4,8 @@
  * Email verification confirmation screen
  * Based on Figma design: node 135-21596
  */
-import React from 'react';
-import { View, StyleSheet } from 'react-native';
+import React, { useState } from 'react';
+import { View, StyleSheet, Alert } from 'react-native';
 import {
   Screen,
   HomeIndicator,
@@ -15,26 +15,52 @@ import {
   BlurredLogo,
   colors,
 } from '../../primitives';
-import { IconButton } from '../../components/IconButton';
 import { Button } from '../../components/Button';
+import { useAuth } from '../../services/auth';
 
 // ============================================
 // TYPES
 // ============================================
 export interface OnboardingEmailVerificationProps {
+  /** The email address to verify */
+  email: string;
   /** Called when back is pressed */
   onBack?: () => void;
-  /** Called when "Send link" is pressed */
-  onSendLink?: () => void;
+  /** Called when verification is confirmed/skipped */
+  onContinue?: () => void;
 }
 
 // ============================================
 // ONBOARDING EMAIL VERIFICATION SCREEN
 // ============================================
 export const OnboardingEmailVerification: React.FC<OnboardingEmailVerificationProps> = ({
+  email,
   onBack,
-  onSendLink,
+  onContinue,
 }) => {
+  const [isResending, setIsResending] = useState(false);
+  const [resendSuccess, setResendSuccess] = useState(false);
+  const { resendVerificationEmail } = useAuth();
+
+  const handleResend = async () => {
+    if (!email || isResending) return;
+
+    setIsResending(true);
+    setResendSuccess(false);
+
+    const result = await resendVerificationEmail(email);
+
+    setIsResending(false);
+
+    if (result.success) {
+      setResendSuccess(true);
+      // Reset success message after 3 seconds
+      setTimeout(() => setResendSuccess(false), 3000);
+    } else {
+      Alert.alert('Error', result.error || 'Failed to resend verification email');
+    }
+  };
+
   return (
     <Screen>
       {/* Blurred Logo - Centered horizontally, positioned in middle */}
@@ -51,19 +77,37 @@ export const OnboardingEmailVerification: React.FC<OnboardingEmailVerificationPr
             You're almost there
           </Typography>
           <Typography variant="body" color="secondary">
-            We've sent an email verification link to your inbox.
+            We've sent an email verification link to:
+          </Typography>
+          <Typography variant="body" color="primary" style={{ fontWeight: '600' }}>
+            {email}
           </Typography>
           <Typography variant="body" color="secondary">
-            Please click the link to continue.
+            Please click the link in your email to continue.
           </Typography>
+          {resendSuccess && (
+            <Typography variant="body-sm" color="success" align="center">
+              Verification email sent!
+            </Typography>
+          )}
         </Flex>
 
-        {/* Action Button */}
-        <Flex px="default" pt="default" pb="sm">
+        {/* Action Buttons */}
+        <Flex gap="sm" px="default" pt="default" pb="sm">
           <Button
-            label="Send link"
+            label={isResending ? 'Sending...' : 'Resend verification email'}
+            variant="ghost"
+            onPress={handleResend}
+            disabled={isResending}
+            fullWidth
+            labelStyle={{
+              color: colors.text.secondary,
+            }}
+          />
+          <Button
+            label="I've verified my email"
             variant="filled"
-            onPress={onSendLink}
+            onPress={onContinue}
             fullWidth
             style={{
               backgroundColor: colors.product.white,
