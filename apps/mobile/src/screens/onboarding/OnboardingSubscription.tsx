@@ -18,8 +18,27 @@ import {
 import { IconButton } from '../../components/IconButton';
 import { ProgressBar } from '../../components/ProgressBar';
 import { Button } from '../../components/Button';
-import { TouchableOpacity, StyleSheet } from 'react-native';
-import { BlurView } from 'expo-blur';
+import { TouchableOpacity, StyleSheet, View, ViewStyle } from 'react-native';
+
+// Safe BlurView wrapper that falls back to a View if native module isn't ready
+const SafeBlurView: React.FC<{
+  intensity?: number;
+  tint?: 'light' | 'dark' | 'default';
+  style?: ViewStyle;
+  children?: React.ReactNode;
+}> = ({ intensity, tint, style, children }) => {
+  try {
+    const { BlurView } = require('expo-blur');
+    return (
+      <SafeBlurView intensity={intensity} tint={tint} style={style}>
+        {children}
+      </SafeBlurView>
+    );
+  } catch {
+    // Fallback to a regular view with semi-transparent background
+    return <View style={style}>{children}</View>;
+  }
+};
 
 // ============================================
 // TYPES
@@ -161,7 +180,7 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
                   borderColor={isSelected ? colors.accent.purple : colors.neutralDark[300]}
                   overflow="hidden"
                 >
-                  <BlurView
+                  <SafeBlurView
                     intensity={20}
                     tint="dark"
                     style={{
@@ -193,7 +212,7 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
                         </Typography>
                       </Flex>
                     </Flex>
-                  </BlurView>
+                  </SafeBlurView>
                 </Box>
               </TouchableOpacity>
             );

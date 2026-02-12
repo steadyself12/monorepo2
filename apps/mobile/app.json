@@ -1,6 +1,5 @@
 {
   "expo": {
-    "entryPoint": "./index.ts",
     "name": "SteadySelf",
     "slug": "steadyself",
     "version": "1.0.0",

@@ -4,8 +4,16 @@
  * Voice features are disabled when running in Expo Go.
  * To enable voice, create a development build with EAS.
  */
-import * as Speech from 'expo-speech';
 import { SessionStatus, TranscriptionEntry, LiveUpdate } from './types';
+
+// Lazy load expo-speech to avoid "runtime not ready" errors
+function getSpeechModule() {
+  try {
+    return require('expo-speech');
+  } catch {
+    return null;
+  }
+}
 
 type StatusCallback = (status: SessionStatus) => void;
 type TranscriptionCallback = (entries: TranscriptionEntry[]) => void;
@@ -58,7 +66,8 @@ class SamsaraVoiceService {
    * Disconnect
    */
   async disconnect(): Promise<void> {
-    Speech.stop();
+    const Speech = getSpeechModule();
+    Speech?.stop();
     this.onStatusChange?.(SessionStatus.IDLE);
   }
 

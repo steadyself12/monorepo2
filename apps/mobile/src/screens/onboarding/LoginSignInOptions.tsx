@@ -6,7 +6,6 @@
  */
 import React, { useEffect, useRef } from 'react';
 import { Animated, StyleSheet, Dimensions, View, Platform } from 'react-native';
-import { BlurView } from 'expo-blur';
 import {
   Screen,
   HomeIndicator,

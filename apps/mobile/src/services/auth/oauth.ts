@@ -20,13 +20,18 @@ async function loadExpoModules() {
     try {
       Linking = await import('expo-linking');
       WebBrowser = await import('expo-web-browser');
-      WebBrowser.maybeCompleteAuthSession();
+      // Only call maybeCompleteAuthSession if the module is properly loaded
+      if (WebBrowser?.maybeCompleteAuthSession) {
+        WebBrowser.maybeCompleteAuthSession();
+      } else {
+        logger.warn('loadExpoModules', 'WebBrowser module loaded but maybeCompleteAuthSession not available');
+      }
     } catch (error) {
       logger.error('loadExpoModules', 'Failed to load expo modules', error);
       throw new Error('OAuth is not available. Please rebuild your development client.');
     }
   }
-  return { Linking, WebBrowser };
+  return { Linking: Linking!, WebBrowser: WebBrowser! };
 }
 
 // Types
