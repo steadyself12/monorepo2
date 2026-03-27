@@ -18,12 +18,20 @@ import {
 // Configure Google Sign-In lazily to avoid crashes on startup
 let googleSignInConfigured = false;
 
-function ensureGoogleSignInConfigured() {
-  if (googleSignInConfigured) return;
+function ensureGoogleSignInConfigured(): boolean {
+  if (googleSignInConfigured) return true;
+
+  const webClientId = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+
+  // Don't configure if webClientId is missing - it will crash
+  if (!webClientId) {
+    console.error('[OAuth] Google Sign-In not configured: missing EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID');
+    return false;
+  }
 
   try {
     const config: Parameters<typeof GoogleSignin.configure>[0] = {
-      webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '',
+      webClientId,
       scopes: ['profile', 'email'],
       offlineAccess: true,
     };
@@ -35,8 +43,10 @@ function ensureGoogleSignInConfigured() {
 
     GoogleSignin.configure(config);
     googleSignInConfigured = true;
+    return true;
   } catch (error) {
     console.error('[OAuth] Failed to configure Google Sign-In:', error);
+    return false;
   }
 }
 
@@ -313,7 +323,9 @@ function decodeJwtPayload(token: string): { nonce?: string } {
 export async function signInWithGoogle(): Promise<OAuthResult> {
   try {
     // Ensure Google Sign-In is configured before use
-    ensureGoogleSignInConfigured();
+    if (!ensureGoogleSignInConfigured()) {
+      return { success: false, error: 'Google Sign-In not available. Please try another sign-in method.' };
+    }
 
     // Check for Google Play Services (Android) or availability
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
