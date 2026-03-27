@@ -5,17 +5,17 @@
  */
 
 // Types
-export * from './types';
+export * from "./types";
 
 // Constants
-export * from './constants';
+export * from "./constants";
 
 // Services
-export { samsaraTextService } from './samsaraTextService';
-export { samsaraVoiceService } from './samsaraVoiceService';
+export { samsaraTextService } from "./samsaraTextService";
+export { samsaraRealtimeService } from "./samsaraRealtimeService";
 
 // Hooks
-export { useSamsaraText } from './useSamsaraText';
-export type { UseSamsaraTextReturn } from './useSamsaraText';
-export { useSamsaraVoice } from './useSamsaraVoice';
-export type { UseSamsaraVoiceReturn } from './useSamsaraVoice';
+export { useSamsaraText } from "./useSamsaraText";
+export type { UseSamsaraTextReturn } from "./useSamsaraText";
+export { useSamsaraRealtime } from "./useSamsaraRealtime";
+export type { UseSamsaraRealtimeReturn } from "./useSamsaraRealtime";

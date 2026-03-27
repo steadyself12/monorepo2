@@ -23,10 +23,7 @@
         "NSMicrophoneUsageDescription": "SteadySelf needs microphone access so you can speak with Samsara during voice sessions.",
         "NSPhotoLibraryUsageDescription": "SteadySelf allows you to save and share inspirational quotes as images.",
         "ITSAppUsesNonExemptEncryption": false,
-        "UIBackgroundModes": [
-          "remote-notification",
-          "audio"
-        ]
+        "UIBackgroundModes": ["remote-notification", "audio"]
       }
     },
     "android": {
@@ -65,10 +62,7 @@
               "pathPrefix": "/reset-password"
             }
           ],
-          "category": [
-            "BROWSABLE",
-            "DEFAULT"
-          ]
+          "category": ["BROWSABLE", "DEFAULT"]
         }
       ]
     },
@@ -111,6 +105,13 @@
         "@react-native-google-signin/google-signin",
         {
           "iosUrlScheme": "com.googleusercontent.apps.435419258136-g4e8qbp0l7rkjsthhn5nju7ro93rto82"
+        }
+      ],
+      [
+        "@sentry/react-native/expo",
+        {
+          "organization": "steadyself",
+          "project": "steadyself-mobile"
         }
       ]
     ]

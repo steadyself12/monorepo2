@@ -5,14 +5,14 @@
  * Handles logging, analytics, performance metrics, and crash reporting.
  * Sends data to Supabase in production.
  */
-import { Platform } from 'react-native';
-import { supabase } from '../../../lib/supabase';
-import { LogEntry, getQueuedLogs, clearLogQueue } from './logger';
+import { Platform } from "react-native";
+import { supabase } from "../../../lib/supabase";
+import { LogEntry, getQueuedLogs, clearLogQueue } from "./logger";
 
 // Lazy load expo modules to avoid crashes when native modules aren't available
 function getDeviceModule() {
   try {
-    return require('expo-device');
+    return require("expo-device");
   } catch {
     return null;
   }
@@ -20,9 +20,9 @@ function getDeviceModule() {
 
 function getConstants() {
   try {
-    return require('expo-constants').default;
+    return require("expo-constants").default;
   } catch {
-    return { expoConfig: { version: '1.0.0' } };
+    return { expoConfig: { version: "1.0.0" } };
   }
 }
 
@@ -71,14 +71,18 @@ class ObservabilityService {
   private appVersion: string;
   private deviceInfo: DeviceInfo;
   private flushInterval: NodeJS.Timeout | null = null;
-  private breadcrumbs: Array<{ type: string; message: string; timestamp: string }> = [];
+  private breadcrumbs: Array<{
+    type: string;
+    message: string;
+    timestamp: string;
+  }> = [];
   private maxBreadcrumbs = 50;
   private isInitialized = false;
 
   constructor() {
     this.sessionId = this.generateSessionId();
     const Constants = getConstants();
-    this.appVersion = Constants.expoConfig?.version || '1.0.0';
+    this.appVersion = Constants.expoConfig?.version || "1.0.0";
     this.deviceInfo = this.getDeviceInfo();
   }
 
@@ -171,18 +175,22 @@ class ObservabilityService {
         app_version: this.appVersion,
       }));
 
-      const { error } = await supabase.rpc('batch_insert_logs', {
+      const { error } = await supabase.rpc("batch_insert_logs", {
         p_logs: enrichedLogs,
       });
 
       if (error) {
-        console.error('[Observability] Failed to flush logs:', error);
+        if (__DEV__) {
+          console.error("[Observability] Failed to flush logs:", error);
+        }
         return;
       }
 
       clearLogQueue();
     } catch (error) {
-      console.error('[Observability] Error flushing logs:', error);
+      if (__DEV__) {
+        console.error("[Observability] Error flushing logs:", error);
+      }
     }
   }
 
@@ -191,16 +199,19 @@ class ObservabilityService {
    */
   async trackEvent(event: AnalyticsEvent): Promise<void> {
     // Add breadcrumb
-    this.addBreadcrumb('event', `${event.eventCategory || 'app'}:${event.eventName}`);
+    this.addBreadcrumb(
+      "event",
+      `${event.eventCategory || "app"}:${event.eventName}`,
+    );
 
     // Skip in development
     if (__DEV__) {
-      console.log('[Analytics]', event.eventName, event.eventData);
+      console.log("[Analytics]", event.eventName, event.eventData);
       return;
     }
 
     try {
-      const { error } = await supabase.rpc('track_event', {
+      const { error } = await supabase.rpc("track_event", {
         p_event_name: event.eventName,
         p_event_category: event.eventCategory || null,
         p_event_data: event.eventData || {},
@@ -210,11 +221,13 @@ class ObservabilityService {
         p_app_version: this.appVersion,
       });
 
-      if (error) {
-        console.error('[Observability] Failed to track event:', error);
+      if (error && __DEV__) {
+        console.error("[Observability] Failed to track event:", error);
       }
     } catch (error) {
-      console.error('[Observability] Error tracking event:', error);
+      if (__DEV__) {
+        console.error("[Observability] Error tracking event:", error);
+      }
     }
   }
 
@@ -224,12 +237,17 @@ class ObservabilityService {
   async recordMetric(metric: PerformanceMetric): Promise<void> {
     // Skip in development
     if (__DEV__) {
-      console.log('[Performance]', metric.metricName, metric.metricValue, metric.metricUnit);
+      console.log(
+        "[Performance]",
+        metric.metricName,
+        metric.metricValue,
+        metric.metricUnit,
+      );
       return;
     }
 
     try {
-      const { error } = await supabase.rpc('record_metric', {
+      const { error } = await supabase.rpc("record_metric", {
         p_metric_name: metric.metricName,
         p_metric_value: metric.metricValue,
         p_metric_unit: metric.metricUnit || null,
@@ -239,11 +257,13 @@ class ObservabilityService {
         p_app_version: this.appVersion,
       });
 
-      if (error) {
-        console.error('[Observability] Failed to record metric:', error);
+      if (error && __DEV__) {
+        console.error("[Observability] Failed to record metric:", error);
       }
     } catch (error) {
-      console.error('[Observability] Error recording metric:', error);
+      if (__DEV__) {
+        console.error("[Observability] Error recording metric:", error);
+      }
     }
   }
 
@@ -251,8 +271,10 @@ class ObservabilityService {
    * Report a crash or error
    */
   async reportCrash(crash: CrashReport): Promise<void> {
-    // Always log crashes
-    console.error('[Crash]', crash.errorType, crash.errorMessage);
+    // Log crashes in development only
+    if (__DEV__) {
+      console.error("[Crash]", crash.errorType, crash.errorMessage);
+    }
 
     // Skip sending in development (but still log)
     if (__DEV__) {
@@ -260,7 +282,7 @@ class ObservabilityService {
     }
 
     try {
-      const { error } = await supabase.rpc('report_crash', {
+      const { error } = await supabase.rpc("report_crash", {
         p_error_type: crash.errorType,
         p_error_message: crash.errorMessage,
         p_error_stack: crash.errorStack || null,
@@ -272,11 +294,13 @@ class ObservabilityService {
         p_app_version: this.appVersion,
       });
 
-      if (error) {
-        console.error('[Observability] Failed to report crash:', error);
+      if (error && __DEV__) {
+        console.error("[Observability] Failed to report crash:", error);
       }
     } catch (error) {
-      console.error('[Observability] Error reporting crash:', error);
+      if (__DEV__) {
+        console.error("[Observability] Error reporting crash:", error);
+      }
     }
   }
 
@@ -314,10 +338,13 @@ export const observability = new ObservabilityService();
 /**
  * Track a screen view
  */
-export function trackScreen(screenName: string, data?: Record<string, unknown>): void {
+export function trackScreen(
+  screenName: string,
+  data?: Record<string, unknown>,
+): void {
   observability.trackEvent({
-    eventName: 'screen_view',
-    eventCategory: 'navigation',
+    eventName: "screen_view",
+    eventCategory: "navigation",
     eventData: { ...data },
     screenName,
   });
@@ -326,10 +353,13 @@ export function trackScreen(screenName: string, data?: Record<string, unknown>):
 /**
  * Track a user action
  */
-export function trackAction(action: string, data?: Record<string, unknown>): void {
+export function trackAction(
+  action: string,
+  data?: Record<string, unknown>,
+): void {
   observability.trackEvent({
     eventName: action,
-    eventCategory: 'user_action',
+    eventCategory: "user_action",
     eventData: data,
   });
 }
@@ -339,8 +369,8 @@ export function trackAction(action: string, data?: Record<string, unknown>): voi
  */
 export function trackTap(buttonName: string, screenName?: string): void {
   observability.trackEvent({
-    eventName: 'button_tap',
-    eventCategory: 'interaction',
+    eventName: "button_tap",
+    eventCategory: "interaction",
     eventData: { button: buttonName },
     screenName,
   });
@@ -351,20 +381,24 @@ export function trackTap(buttonName: string, screenName?: string): void {
  */
 export function recordStartupTime(durationMs: number): void {
   observability.recordMetric({
-    metricName: 'app_startup',
+    metricName: "app_startup",
     metricValue: durationMs,
-    metricUnit: 'ms',
+    metricUnit: "ms",
   });
 }
 
 /**
  * Record API response time
  */
-export function recordApiLatency(endpoint: string, durationMs: number, success: boolean): void {
+export function recordApiLatency(
+  endpoint: string,
+  durationMs: number,
+  success: boolean,
+): void {
   observability.recordMetric({
-    metricName: 'api_latency',
+    metricName: "api_latency",
     metricValue: durationMs,
-    metricUnit: 'ms',
+    metricUnit: "ms",
     context: { endpoint, success },
   });
 }
@@ -374,9 +408,9 @@ export function recordApiLatency(endpoint: string, durationMs: number, success: 
  */
 export function recordRenderTime(component: string, durationMs: number): void {
   observability.recordMetric({
-    metricName: 'render_time',
+    metricName: "render_time",
     metricValue: durationMs,
-    metricUnit: 'ms',
+    metricUnit: "ms",
     context: { component },
   });
 }

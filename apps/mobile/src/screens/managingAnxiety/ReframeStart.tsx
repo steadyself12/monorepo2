@@ -4,9 +4,9 @@
  * Introduction screen for 5-4-3-2-1 grounding method
  * Based on Figma design: node 56-4077
  */
-import React from 'react';
-import { View } from 'react-native';
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from 'react-native-svg';
+import React from "react";
+import { View } from "react-native";
+import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
 import {
   Screen,
   HomeIndicator,
@@ -18,9 +18,9 @@ import {
   radius,
   ArrowLeftIcon,
   SpiralIcon,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { Button } from '../../components/Button';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { Button } from "../../components/Button";
 
 // ============================================
 // TYPES
@@ -39,14 +39,14 @@ const BeigeGradientEllipse: React.FC = () => {
   return (
     <View
       style={{
-        position: 'absolute',
+        position: "absolute",
         bottom: -100,
-        right: -50,
-        width: 290,
-        height: 254,
+        right: -100,
+        width: 500,
+        height: 500,
       }}
     >
-      <Svg width="100%" height="100%" viewBox="0 0 290 254">
+      <Svg width="100%" height="100%" viewBox="0 0 500 500">
         <Defs>
           <RadialGradient
             id="beigeGradient"
@@ -55,15 +55,18 @@ const BeigeGradientEllipse: React.FC = () => {
             rx="50%"
             ry="50%"
           >
-            <Stop offset="0%" stopColor="#F2E4BB" stopOpacity="0.4" />
+            <Stop offset="0%" stopColor="#F2E4BB" stopOpacity="0.5" />
+            <Stop offset="25%" stopColor="#F2E4BB" stopOpacity="0.35" />
+            <Stop offset="50%" stopColor="#F2E4BB" stopOpacity="0.2" />
+            <Stop offset="75%" stopColor="#F2E4BB" stopOpacity="0.08" />
             <Stop offset="100%" stopColor="#F2E4BB" stopOpacity="0" />
           </RadialGradient>
         </Defs>
         <Ellipse
-          cx="145"
-          cy="127"
-          rx="145"
-          ry="127"
+          cx="250"
+          cy="250"
+          rx="250"
+          ry="250"
           fill="url(#beigeGradient)"
         />
       </Svg>
@@ -98,7 +101,7 @@ export const ReframeStart: React.FC<ReframeStartProps> = ({
           borderRadius={radius.card}
           px="lg"
           py="xxl"
-          style={{ height: 536, overflow: 'hidden' }}
+          style={{ height: 536, overflow: "hidden" }}
         >
           {/* Icon */}
           <Box mb="default">
@@ -107,9 +110,7 @@ export const ReframeStart: React.FC<ReframeStartProps> = ({
 
           {/* Title */}
           <Box mb="sm">
-            <Typography variant="h2">
-              The 5 - 4 - 3 - 2 - 1 method
-            </Typography>
+            <Typography variant="h2">The 5 - 4 - 3 - 2 - 1 method</Typography>
           </Box>
 
           {/* Description */}
@@ -124,12 +125,7 @@ export const ReframeStart: React.FC<ReframeStartProps> = ({
 
       {/* CTA */}
       <Flex px="default" py="default">
-        <Button
-          label="Begin"
-          variant="filled"
-          onPress={onBegin}
-          fullWidth
-        />
+        <Button label="Begin" variant="filled" onPress={onBegin} fullWidth />
       </Flex>
 
       <HomeIndicator />

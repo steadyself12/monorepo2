@@ -4,9 +4,9 @@
  * Introduction screen for breathing exercises
  * Based on Figma design: node 37-2271
  */
-import React from 'react';
-import { View } from 'react-native';
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from 'react-native-svg';
+import React from "react";
+import { View } from "react-native";
+import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
 import {
   Screen,
   HomeIndicator,
@@ -19,9 +19,9 @@ import {
   spacing,
   ArrowLeftIcon,
   SpiralIcon,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { Button } from '../../components/Button';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { Button } from "../../components/Button";
 
 // ============================================
 // TYPES
@@ -40,31 +40,48 @@ const BlueGradientEllipse: React.FC = () => {
   return (
     <View
       style={{
-        position: 'absolute',
-        bottom: -100,
-        right: -50,
-        width: 290,
-        height: 254,
+        position: "absolute",
+        bottom: -150,
+        right: -180,
+        width: 500,
+        height: 500,
       }}
     >
-      <Svg width="100%" height="100%" viewBox="0 0 290 254">
+      <Svg width="100%" height="100%" viewBox="0 0 500 500">
         <Defs>
-          <RadialGradient
-            id="blueGradient"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop offset="0%" stopColor={colors.primary.blue} stopOpacity="0.4" />
-            <Stop offset="100%" stopColor={colors.primary.blue} stopOpacity="0" />
+          <RadialGradient id="blueGradient" cx="50%" cy="50%" rx="50%" ry="50%">
+            <Stop
+              offset="0%"
+              stopColor={colors.primary.blue}
+              stopOpacity="0.5"
+            />
+            <Stop
+              offset="25%"
+              stopColor={colors.primary.blue}
+              stopOpacity="0.35"
+            />
+            <Stop
+              offset="50%"
+              stopColor={colors.primary.blue}
+              stopOpacity="0.2"
+            />
+            <Stop
+              offset="75%"
+              stopColor={colors.primary.blue}
+              stopOpacity="0.08"
+            />
+            <Stop
+              offset="100%"
+              stopColor={colors.primary.blue}
+              stopOpacity="0"
+            />
           </RadialGradient>
         </Defs>
         <Ellipse
-          cx="145"
-          cy="127"
-          rx="145"
-          ry="127"
+          cx="250"
+          cy="250"
+          rx="250"
+          ry="250"
           fill="url(#blueGradient)"
         />
       </Svg>
@@ -99,7 +116,7 @@ export const BreathingStart: React.FC<BreathingStartProps> = ({
           borderRadius={radius.card}
           px="lg"
           py="xxl"
-          style={{ height: 536, overflow: 'hidden' }}
+          style={{ height: 536, overflow: "hidden" }}
         >
           {/* Icon */}
           <Box mb="default">
@@ -108,15 +125,13 @@ export const BreathingStart: React.FC<BreathingStartProps> = ({
 
           {/* Title */}
           <Box mb="sm">
-            <Typography variant="h2">
-              Today's breathing exercise
-            </Typography>
+            <Typography variant="h2">Today's breathing exercise</Typography>
           </Box>
 
           {/* Description */}
           <Flex gap={0}>
             <Typography variant="body-default" color="secondary">
-              Picture a small square in your mind.{'\n'}
+              Picture a small square in your mind.{"\n"}
               Breathe in, hold, and breathe out with its rhythm.
             </Typography>
             <Box height={24} />
@@ -132,12 +147,7 @@ export const BreathingStart: React.FC<BreathingStartProps> = ({
 
       {/* CTA */}
       <Flex px="default" py="default">
-        <Button
-          label="Begin"
-          variant="filled"
-          onPress={onBegin}
-          fullWidth
-        />
+        <Button label="Begin" variant="filled" onPress={onBegin} fullWidth />
       </Flex>
 
       <HomeIndicator />

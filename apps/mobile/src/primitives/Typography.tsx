@@ -4,27 +4,27 @@
  * A primitive component for rendering text with design system typography.
  * Usage: <Typography variant="h1" color="primary">Hello</Typography>
  */
-import React from 'react';
-import { Text, TextStyle, StyleProp } from 'react-native';
-import { colors } from './colors';
+import React from "react";
+import { Text, TextStyle, StyleProp } from "react-native";
+import { colors } from "./colors";
 
 // ============================================
 // FONT FAMILIES
 // ============================================
 const fontFamily = {
   rubik: {
-    regular: 'Rubik-Regular',
-    medium: 'Rubik-Medium',
-    semiBold: 'Rubik-SemiBold',
-    bold: 'Rubik-Bold',
+    regular: "Rubik-Regular",
+    medium: "Rubik-Medium",
+    semiBold: "Rubik-SemiBold",
+    bold: "Rubik-Bold",
   },
   dmSerifDisplay: {
-    regular: 'DMSerifDisplay-Regular',
-    italic: 'DMSerifDisplay-Italic',
+    regular: "DMSerifDisplay-Regular",
+    italic: "DMSerifDisplay-Italic",
   },
   dmSerifText: {
-    regular: 'DMSerifText-Regular',
-    italic: 'DMSerifText-Italic',
+    regular: "DMSerifText-Regular",
+    italic: "DMSerifText-Italic",
   },
 } as const;
 
@@ -45,122 +45,122 @@ const fontSizes = {
 // LINE HEIGHT MULTIPLIERS
 // ============================================
 const lineHeights = {
-  tight: 1.2,    // For headings
-  normal: 1.5,   // For body text
+  tight: 1.2, // For headings
+  normal: 1.5, // For body text
 } as const;
 
 // ============================================
 // VARIANT DEFINITIONS
 // ============================================
 type Variant =
-  | 'h1'
-  | 'h1-italic'
-  | 'h2'
-  | 'h2-italic'
-  | 'h3'
-  | 'h4'
-  | 'body-lg'
-  | 'body-lg-semibold'
-  | 'body-large'  // alias for body-lg
-  | 'body'
-  | 'body-default'  // alias for body
-  | 'body-semibold'
-  | 'body-sm'
-  | 'body-sm-semibold'
-  | 'body-small'  // alias for body-sm
-  | 'link';
+  | "h1"
+  | "h1-italic"
+  | "h2"
+  | "h2-italic"
+  | "h3"
+  | "h4"
+  | "body-lg"
+  | "body-lg-semibold"
+  | "body-large" // alias for body-lg
+  | "body"
+  | "body-default" // alias for body
+  | "body-semibold"
+  | "body-sm"
+  | "body-sm-semibold"
+  | "body-small" // alias for body-sm
+  | "link";
 
 const variantStyles: Record<Variant, TextStyle> = {
-  'h1': {
+  h1: {
     fontFamily: fontFamily.dmSerifDisplay.regular,
     fontSize: fontSizes.h1,
     lineHeight: fontSizes.h1 * lineHeights.tight,
   },
-  'h1-italic': {
+  "h1-italic": {
     fontFamily: fontFamily.dmSerifDisplay.italic,
     fontSize: fontSizes.h1,
     lineHeight: fontSizes.h1 * lineHeights.tight,
-    fontStyle: 'italic',
+    // Note: fontStyle: 'italic' removed - Android doesn't handle both fontFamily italic AND fontStyle italic well
     letterSpacing: fontSizes.h1 * 0.02,
   },
-  'h2': {
+  h2: {
     fontFamily: fontFamily.dmSerifDisplay.regular,
     fontSize: fontSizes.h2,
     lineHeight: fontSizes.h2 * lineHeights.tight,
-    fontStyle: 'normal',
-    fontWeight: '400',
+    fontStyle: "normal",
+    fontWeight: "400",
   },
-  'h2-italic': {
+  "h2-italic": {
     fontFamily: fontFamily.dmSerifDisplay.italic,
     fontSize: fontSizes.h2,
     lineHeight: fontSizes.h2 * lineHeights.tight,
-    fontStyle: 'italic',
+    // Note: fontStyle: 'italic' removed - Android doesn't handle both fontFamily italic AND fontStyle italic well
     letterSpacing: fontSizes.h2 * 0.02,
   },
-  'h3': {
+  h3: {
     fontFamily: fontFamily.dmSerifText.regular,
     fontSize: fontSizes.h3,
     lineHeight: fontSizes.h3 * lineHeights.tight,
   },
-  'h4': {
+  h4: {
     fontFamily: fontFamily.dmSerifText.regular,
     fontSize: fontSizes.h4,
     lineHeight: fontSizes.h4 * lineHeights.tight,
   },
-  'body-lg': {
+  "body-lg": {
     fontFamily: fontFamily.rubik.regular,
     fontSize: fontSizes.lg,
     lineHeight: fontSizes.lg * lineHeights.normal,
   },
-  'body-lg-semibold': {
+  "body-lg-semibold": {
     fontFamily: fontFamily.rubik.semiBold,
     fontSize: fontSizes.lg,
     lineHeight: fontSizes.lg * lineHeights.normal,
-    fontWeight: '600',
+    fontWeight: "600",
   },
-  'body-large': {
+  "body-large": {
     fontFamily: fontFamily.rubik.regular,
     fontSize: fontSizes.lg,
     lineHeight: fontSizes.lg * lineHeights.normal,
   },
-  'body': {
+  body: {
     fontFamily: fontFamily.rubik.regular,
     fontSize: fontSizes.base,
     lineHeight: fontSizes.base * lineHeights.normal,
   },
-  'body-default': {
+  "body-default": {
     fontFamily: fontFamily.rubik.regular,
     fontSize: fontSizes.base,
     lineHeight: fontSizes.base * lineHeights.normal,
   },
-  'body-semibold': {
+  "body-semibold": {
     fontFamily: fontFamily.rubik.semiBold,
     fontSize: fontSizes.base,
     lineHeight: fontSizes.base * lineHeights.normal,
-    fontWeight: '600',
+    fontWeight: "600",
   },
-  'body-sm': {
+  "body-sm": {
     fontFamily: fontFamily.rubik.regular,
     fontSize: fontSizes.sm,
     lineHeight: fontSizes.sm * lineHeights.normal,
   },
-  'body-sm-semibold': {
+  "body-sm-semibold": {
     fontFamily: fontFamily.rubik.semiBold,
     fontSize: fontSizes.sm,
     lineHeight: fontSizes.sm * lineHeights.normal,
-    fontWeight: '600',
+    fontWeight: "600",
   },
-  'body-small': {
+  "body-small": {
     fontFamily: fontFamily.rubik.regular,
     fontSize: fontSizes.sm,
     lineHeight: fontSizes.sm * lineHeights.normal,
   },
-  'link': {
+  link: {
     fontFamily: fontFamily.rubik.bold,
     fontSize: fontSizes.sm,
     lineHeight: fontSizes.sm * lineHeights.normal,
-    fontWeight: '700',
-    textDecorationLine: 'underline',
+    fontWeight: "700",
+    textDecorationLine: "underline",
   },
 };
 
@@ -168,16 +168,16 @@ const variantStyles: Record<Variant, TextStyle> = {
 // COLOR DEFINITIONS
 // ============================================
 type ColorVariant =
-  | 'primary'
-  | 'secondary'
-  | 'tertiary'
-  | 'black'
-  | 'primaryDark'
-  | 'secondaryDark'
-  | 'tertiaryDark'
-  | 'accent'
-  | 'error'
-  | 'success';
+  | "primary"
+  | "secondary"
+  | "tertiary"
+  | "black"
+  | "primaryDark"
+  | "secondaryDark"
+  | "tertiaryDark"
+  | "accent"
+  | "error"
+  | "success";
 
 const colorMap: Record<ColorVariant, string> = {
   primary: colors.text.primary,
@@ -201,7 +201,7 @@ export interface TypographyProps {
   /** Text color */
   color?: ColorVariant;
   /** Text alignment */
-  align?: 'left' | 'center' | 'right';
+  align?: "left" | "center" | "right";
   /** Additional styles */
   style?: StyleProp<TextStyle>;
   /** Children */
@@ -214,8 +214,8 @@ export interface TypographyProps {
 // TYPOGRAPHY COMPONENT
 // ============================================
 export const Typography: React.FC<TypographyProps> = ({
-  variant = 'body',
-  color = 'primary',
+  variant = "body",
+  color = "primary",
   align,
   style,
   children,
@@ -247,21 +247,21 @@ export const typography = {
   fontSize: fontSizes,
   lineHeight: lineHeights,
   headings: {
-    h1Regular: variantStyles['h1'],
-    h1Italic: variantStyles['h1-italic'],
-    h2Regular: variantStyles['h2'],
-    h2Italic: variantStyles['h2-italic'],
-    h3Regular: variantStyles['h3'],
-    h4Regular: variantStyles['h4'],
+    h1Regular: variantStyles["h1"],
+    h1Italic: variantStyles["h1-italic"],
+    h2Regular: variantStyles["h2"],
+    h2Italic: variantStyles["h2-italic"],
+    h3Regular: variantStyles["h3"],
+    h4Regular: variantStyles["h4"],
   },
   body: {
-    largeRegular: variantStyles['body-lg'],
-    largeSemiBold: variantStyles['body-lg-semibold'],
-    defaultRegular: variantStyles['body'],
-    defaultSemiBold: variantStyles['body-semibold'],
-    smallRegular: variantStyles['body-sm'],
-    smallSemiBold: variantStyles['body-sm-semibold'],
-    linkDefault: variantStyles['link'],
+    largeRegular: variantStyles["body-lg"],
+    largeSemiBold: variantStyles["body-lg-semibold"],
+    defaultRegular: variantStyles["body"],
+    defaultSemiBold: variantStyles["body-semibold"],
+    smallRegular: variantStyles["body-sm"],
+    smallSemiBold: variantStyles["body-sm-semibold"],
+    linkDefault: variantStyles["link"],
   },
 } as const;
 

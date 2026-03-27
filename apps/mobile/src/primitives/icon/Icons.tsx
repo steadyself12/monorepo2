@@ -5,8 +5,8 @@
  * All icons are 24x24 by default
  * Based on Figma design specifications
  */
-import React from 'react';
-import { ViewStyle } from 'react-native';
+import React from "react";
+import { ViewStyle } from "react-native";
 import {
   // System UI
   Cog6ToothIcon as Cog6ToothOutline,
@@ -29,11 +29,20 @@ import {
   QuestionMarkCircleIcon as QuestionMarkCircleOutline,
   ChatBubbleLeftIcon as ChatBubbleLeftOutline,
   EnvelopeOpenIcon as EnvelopeOpenOutline,
+  EnvelopeIcon as EnvelopeOutline,
   CalendarDaysIcon as CalendarDaysOutline,
   ArrowDownTrayIcon as ArrowDownTrayOutline,
   ExclamationTriangleIcon as ExclamationTriangleOutline,
   SpeakerWaveIcon as SpeakerWaveOutline,
   PencilIcon as PencilOutline,
+  // Settings - Additional
+  UserIcon as UserOutline,
+  CreditCardIcon as CreditCardOutline,
+  ShieldCheckIcon as ShieldCheckOutline,
+  DocumentTextIcon as DocumentTextOutline,
+  GlobeAltIcon as GlobeAltOutline,
+  ArrowUpRightIcon as ArrowUpRightOutline,
+  HeartIcon as HeartOutline,
   // Media
   PauseIcon as PauseOutline,
   PlayIcon as PlayOutline,
@@ -48,7 +57,9 @@ import {
   ChevronLeftIcon as ChevronLeftOutline,
   // Quotes
   ChatBubbleBottomCenterTextIcon as ChatBubbleBottomCenterTextOutline,
-} from 'react-native-heroicons/outline';
+  // Share
+  ShareIcon as ShareOutline,
+} from "react-native-heroicons/outline";
 
 import {
   Cog6ToothIcon as Cog6ToothSolid,
@@ -76,11 +87,11 @@ import {
   ChevronUpIcon as ChevronUpSolid,
   ChevronRightIcon as ChevronRightSolid,
   ChevronLeftIcon as ChevronLeftSolid,
-} from 'react-native-heroicons/solid';
+} from "react-native-heroicons/solid";
 
-import { View } from 'react-native';
-import Svg, { Path, Rect, G } from 'react-native-svg';
-import { colors } from '../colors';
+import { View } from "react-native";
+import Svg, { Path, Rect, G } from "react-native-svg";
+import { colors } from "../colors";
 
 // ============================================
 // ICON PROPS
@@ -203,9 +214,7 @@ export const YinYangIcon: React.FC<IconProps> = ({
   <View style={[{ width: size, height: size }, style]}>
     <Svg width={size} height={size} viewBox="0 0 60 60" fill="none">
       <Path
-        fillRule="evenodd"
-        clipRule="evenodd"
-        d="M30 60C46.5685 60 60 46.5685 60 30C60 13.4315 46.5685 0 30 0C13.4315 0 0 13.4315 0 30C0 46.5685 13.4315 60 30 60ZM30 45C38.2843 45 45 38.2843 45 30C45 21.7157 38.2843 15 30 15C21.7157 15 15 21.7157 15 30C15 38.2843 21.7157 45 30 45ZM30 52.5C21.7157 52.5 15 45.7843 15 37.5C15 29.2157 21.7157 22.5 30 22.5C38.2843 22.5 45 29.2157 45 37.5C45 45.7843 38.2843 52.5 30 52.5ZM30 7.5C38.2843 7.5 45 14.2157 45 22.5C45 30.7843 38.2843 37.5 30 37.5C21.7157 37.5 15 30.7843 15 22.5C15 14.2157 21.7157 7.5 30 7.5ZM30 33.75C32.0711 33.75 33.75 32.0711 33.75 30C33.75 27.9289 32.0711 26.25 30 26.25C27.9289 26.25 26.25 27.9289 26.25 30C26.25 32.0711 27.9289 33.75 30 33.75Z"
+        d="M28.5941 59.9677C46.2454 60.7782 60.7811 46.2417 59.9674 28.5926C59.2614 13.2042 46.7963 0.738428 31.4088 0.0323377C13.7576 -0.778241 -0.778197 13.7583 0.0323358 31.4106C0.741552 46.7989 13.2035 59.2647 28.5909 59.9708L28.5941 59.9677ZM15.4799 9.03419C23.3636 3.55645 33.9132 3.50579 41.5405 9.33816C41.7114 9.46798 41.8824 9.60097 42.0502 9.74029C43.8739 11.2158 50.3455 16.9025 50.7571 26.2273C50.8394 28.0986 50.8964 35.0234 45.8369 40.8526C44.8649 41.9734 41.8254 45.3804 36.5316 46.8369C34.9676 47.2675 29.9271 48.5689 24.5003 46.039C23.6898 45.6591 19.8777 43.8004 17.2561 39.4562C16.4266 38.0852 15.0462 35.7326 14.929 32.408C14.7264 26.6009 18.5606 22.776 18.9849 22.3707C19.8017 21.5823 23.275 18.2292 28.1572 18.7136C29.2242 18.8181 33.1502 19.3849 35.0625 22.5987C36.9147 25.7144 35.6293 29.2702 35.2462 29.7609C35.1417 29.8971 34.9802 29.9794 34.8061 29.9794C34.5243 29.9794 34.2805 29.7673 34.2583 29.4855C34.2425 29.2987 34.214 29.0928 34.1633 28.8712C33.6536 26.6579 31.374 24.66 28.7904 24.4922C26.5361 24.3465 24.9056 25.6511 24.4338 26.0247C24.0887 26.3002 23.2592 27.0189 22.6228 28.2284C21.5779 30.2201 21.8091 32.1072 21.8914 32.6961C22.1447 34.5199 22.9932 35.7421 23.4523 36.4039C23.7657 36.8535 25.2317 38.8736 27.9735 39.9122C31.5956 41.2864 34.8757 39.9755 35.7844 39.6114C41.1194 37.4773 42.8829 32.1547 43.1362 31.3473C44.6908 26.392 42.8006 22.2188 42.161 20.8667C41.8159 20.1385 40.2328 16.9563 36.6171 14.5088C31.7951 11.2443 26.6913 11.5799 24.5921 11.8807C19.0545 12.6723 15.6193 15.8861 14.2863 17.1685C13.1877 18.226 9.34397 22.1808 8.30864 28.6116C7.02952 36.5464 11.0062 42.5054 12.2663 44.3324C15.7997 49.4523 20.4381 51.7289 22.4265 52.568C23.8861 53.1822 29.3255 55.3005 36.1137 53.958C46.391 51.9284 51.5645 43.5946 52.4415 42.1254C47.9646 50.3737 39.074 55.8894 28.9614 55.4841C15.7459 54.9554 5.02217 44.2184 4.51243 30.999C4.16098 21.9116 8.58726 13.8217 15.4799 9.03419Z"
         fill={color}
       />
     </Svg>
@@ -221,19 +230,13 @@ export const HourglassIcon: React.FC<IconProps> = ({
   <View style={[{ width: size, height: size }, style]}>
     <Svg width={size} height={size} viewBox="0 0 44 60" fill="none">
       <Path
-        d="M0 0H44V8C44 16.8366 36.8366 24 28 24H16C7.16344 24 0 16.8366 0 8V0Z"
+        d="M19.6744 29.4904C20.9979 30.1686 22.5671 30.1686 23.8874 29.4904C29.1323 26.7975 42.4296 18.4208 43.5565 2.2209C43.6417 1.0186 42.6753 -0.000244141 41.4697 -0.000244141H2.09205C0.886475 -0.000244141 -0.0799468 1.0186 0.00522954 2.2209C1.13545 18.4175 14.4328 26.7975 19.6744 29.4904ZM7.8218 4.65497H35.74C37.0209 4.65497 37.9971 5.79502 37.8071 7.05956C36.6441 14.8696 29.9119 20.8581 21.7809 20.8581C13.6498 20.8581 6.91762 14.8696 5.75464 7.05956C5.56463 5.79502 6.54088 4.65497 7.8218 4.65497Z"
         fill={color}
       />
       <Path
-        d="M0 60H44V52C44 43.1634 36.8366 36 28 36H16C7.16344 36 0 43.1634 0 52V60Z"
-        fill={color}
-      />
-      <Path
-        d="M16 24L22 30L28 24H16Z"
-        fill={color}
-      />
-      <Path
-        d="M16 36L22 30L28 36H16Z"
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M19.6781 30.509C20.9983 29.8311 22.5674 29.831 23.8908 30.509C29.1324 33.2019 42.4296 41.582 43.56 57.7783H43.5636C43.6488 58.9806 42.6818 60 41.4762 60H2.09514C0.889766 59.9998 -0.07621 58.9805 0.00895618 57.7783C1.1361 41.5787 14.4333 33.2019 19.6781 30.509ZM7.70793 50.7031C6.48939 50.7031 5.4999 51.6917 5.49968 52.9102V53.1372C5.5 54.3556 6.48945 55.3443 7.70793 55.3443H35.861C37.0795 55.3443 38.0689 54.3556 38.0693 53.1372V52.9102C38.069 51.6917 37.0795 50.7031 35.861 50.7031H7.70793ZM21.8803 35.4993C18.8533 35.4994 16.3993 37.9544 16.3993 40.9815C16.3996 44.0083 18.8534 46.4623 21.8803 46.4624C24.9073 46.4624 27.361 44.0084 27.3612 40.9815C27.3612 37.9543 24.9074 35.4993 21.8803 35.4993Z"
         fill={color}
       />
     </Svg>
@@ -243,28 +246,14 @@ export const HourglassIcon: React.FC<IconProps> = ({
 /** Spiral icon - Reframe & refocus */
 export const SpiralIcon: React.FC<IconProps> = ({
   size = defaultSize,
-  color = '#F2E4BB',
+  color = "#F2E4BB",
   style,
 }) => (
   <View style={[{ width: size, height: size }, style]}>
     <Svg width={size} height={size} viewBox="0 0 60 60" fill="none">
       <Path
-        d="M30 0C13.4315 0 0 13.4315 0 30C0 46.5685 13.4315 60 30 60C38.2843 60 45.7843 56.5685 51.1716 51.1716C56.5685 45.7843 60 38.2843 60 30"
-        stroke={color}
-        strokeWidth="4"
-        fill="none"
-      />
-      <Path
-        d="M30 10C18.9543 10 10 18.9543 10 30C10 41.0457 18.9543 50 30 50C36.6274 50 42.5228 46.8389 46.1803 41.8197C49.8377 36.8006 50 30 50 30"
-        stroke={color}
-        strokeWidth="4"
-        fill="none"
-      />
-      <Path
-        d="M30 20C24.4772 20 20 24.4772 20 30C20 35.5228 24.4772 40 30 40C33.3137 40 36.3137 38.3137 38.2843 35.7157C40.2549 33.1177 40 30 40 30"
-        stroke={color}
-        strokeWidth="4"
-        fill="none"
+        d="M28.5941 59.9677C46.2454 60.7782 60.7811 46.2417 59.9674 28.5926C59.2614 13.2042 46.7963 0.738428 31.4088 0.0323377C13.7576 -0.778241 -0.778197 13.7583 0.0323358 31.4106C0.741552 46.7989 13.2035 59.2647 28.5909 59.9708L28.5941 59.9677ZM15.4799 9.03419C23.3636 3.55645 33.9132 3.50579 41.5405 9.33816C41.7114 9.46798 41.8824 9.60097 42.0502 9.74029C43.8739 11.2158 50.3455 16.9025 50.7571 26.2273C50.8394 28.0986 50.8964 35.0234 45.8369 40.8526C44.8649 41.9734 41.8254 45.3804 36.5316 46.8369C34.9676 47.2675 29.9271 48.5689 24.5003 46.039C23.6898 45.6591 19.8777 43.8004 17.2561 39.4562C16.4266 38.0852 15.0462 35.7326 14.929 32.408C14.7264 26.6009 18.5606 22.776 18.9849 22.3707C19.8017 21.5823 23.275 18.2292 28.1572 18.7136C29.2242 18.8181 33.1502 19.3849 35.0625 22.5987C36.9147 25.7144 35.6293 29.2702 35.2462 29.7609C35.1417 29.8971 34.9802 29.9794 34.8061 29.9794C34.5243 29.9794 34.2805 29.7673 34.2583 29.4855C34.2425 29.2987 34.214 29.0928 34.1633 28.8712C33.6536 26.6579 31.374 24.66 28.7904 24.4922C26.5361 24.3465 24.9056 25.6511 24.4338 26.0247C24.0887 26.3002 23.2592 27.0189 22.6228 28.2284C21.5779 30.2201 21.8091 32.1072 21.8914 32.6961C22.1447 34.5199 22.9932 35.7421 23.4523 36.4039C23.7657 36.8535 25.2317 38.8736 27.9735 39.9122C31.5956 41.2864 34.8757 39.9755 35.7844 39.6114C41.1194 37.4773 42.8829 32.1547 43.1362 31.3473C44.6908 26.392 42.8006 22.2188 42.161 20.8667C41.8159 20.1385 40.2328 16.9563 36.6171 14.5088C31.7951 11.2443 26.6913 11.5799 24.5921 11.8807C19.0545 12.6723 15.6193 15.8861 14.2863 17.1685C13.1877 18.226 9.34397 22.1808 8.30864 28.6116C7.02952 36.5464 11.0062 42.5054 12.2663 44.3324C15.7997 49.4523 20.4381 51.7289 22.4265 52.568C23.8861 53.1822 29.3255 55.3005 36.1137 53.958C46.391 51.9284 51.5645 43.5946 52.4415 42.1254C47.9646 50.3737 39.074 55.8894 28.9614 55.4841C15.7459 54.9554 5.02217 44.2184 4.51243 30.999C4.16098 21.9116 8.58726 13.8217 15.4799 9.03419Z"
+        fill={color}
       />
     </Svg>
   </View>
@@ -286,7 +275,7 @@ export const EyeOpenIcon: React.FC<IconProps> = ({
   </View>
 );
 
-/** Nose icon - Reframe 2 things you smell */
+/** Nose icon - Reframe 2 things you smell (legacy) */
 export const NoseIcon: React.FC<IconProps> = ({
   size = defaultSize,
   color = defaultColor,
@@ -302,7 +291,40 @@ export const NoseIcon: React.FC<IconProps> = ({
   </View>
 );
 
-/** Tongue icon - Reframe 1 thing you taste */
+/** Wind icon - Reframe 2 things you smell (scent of air) */
+export const WindIcon: React.FC<IconProps> = ({
+  size = defaultSize,
+  color = defaultColor,
+  style,
+}) => (
+  <View style={[{ width: size, height: size }, style]}>
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12.5 6C12.5 4.067 14.067 2.5 16 2.5C17.933 2.5 19.5 4.067 19.5 6C19.5 7.933 17.933 9.5 16 9.5H3"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M8.5 18C8.5 19.933 10.067 21.5 12 21.5C13.933 21.5 15.5 19.933 15.5 18C15.5 16.067 13.933 14.5 12 14.5H3"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M4.5 12H18C19.933 12 21.5 10.433 21.5 8.5"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  </View>
+);
+
+/** Tongue icon - Reframe 1 thing you taste (legacy) */
 export const TongueIcon: React.FC<IconProps> = ({
   size = defaultSize,
   color = defaultColor,
@@ -313,6 +335,53 @@ export const TongueIcon: React.FC<IconProps> = ({
       <Path
         d="M12 2C7 2 4 6 4 10V14C4 18 7 22 12 22C17 22 20 18 20 14V10C20 6 17 2 12 2ZM12 20C8 20 6 17 6 14V12H18V14C18 17 16 20 12 20Z"
         fill={color}
+      />
+    </Svg>
+  </View>
+);
+
+/** Cup with steam icon - Reframe 1 thing you taste (drink) */
+export const CupSteamIcon: React.FC<IconProps> = ({
+  size = defaultSize,
+  color = defaultColor,
+  style,
+}) => (
+  <View style={[{ width: size, height: size }, style]}>
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      {/* Steam wisps */}
+      <Path
+        d="M8 5C8 5 8.5 3 8 2"
+        stroke={color}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+      />
+      <Path
+        d="M12 5C12 5 12.5 3 12 2"
+        stroke={color}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+      />
+      <Path
+        d="M16 5C16 5 16.5 3 16 2"
+        stroke={color}
+        strokeWidth={1.5}
+        strokeLinecap="round"
+      />
+      {/* Cup body */}
+      <Path
+        d="M5 8H19V12C19 16.4183 15.4183 20 11 20H13C8.58172 20 5 16.4183 5 12V8Z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      {/* Cup handle */}
+      <Path
+        d="M19 10H20C21.1046 10 22 10.8954 22 12C22 13.1046 21.1046 14 20 14H19"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
       />
     </Svg>
   </View>
@@ -344,10 +413,19 @@ export {
   QuestionMarkCircleOutline as QuestionMarkCircleIcon,
   ChatBubbleLeftOutline as ChatBubbleLeftIcon,
   EnvelopeOpenOutline as EnvelopeOpenIcon,
+  EnvelopeOutline as EnvelopeIcon,
   CalendarDaysOutline as CalendarDaysIcon,
   ArrowDownTrayOutline as ArrowDownTrayIcon,
   ExclamationTriangleOutline as ExclamationTriangleIcon,
   SpeakerWaveOutline as SpeakerWaveIcon,
+  // Settings - Additional
+  UserOutline as UserIcon,
+  CreditCardOutline as CreditCardIcon,
+  ShieldCheckOutline as ShieldCheckIcon,
+  DocumentTextOutline as DocumentTextIcon,
+  GlobeAltOutline as GlobeAltIcon,
+  ArrowUpRightOutline as ExternalLinkIcon,
+  HeartOutline as HeartIcon,
   // Media
   PauseOutline as PauseIcon,
   PlayOutline as PlayIcon,
@@ -362,6 +440,8 @@ export {
   ChevronLeftOutline as ChevronLeftIcon,
   // Quotes
   ChatBubbleBottomCenterTextOutline as QuoteIcon,
+  // Share
+  ShareOutline as ShareIcon,
 };
 
 // ============================================

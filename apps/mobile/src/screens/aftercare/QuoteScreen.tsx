@@ -4,24 +4,124 @@
  * Final screen showing an inspirational quote
  * Based on Figma design: node 30-1252 / 30-1259
  */
-import React from 'react';
-import { Text } from 'react-native';
+import React, { useRef } from "react";
+import { Text, View, Share, Alert, Platform } from "react-native";
+import { captureRef } from "react-native-view-shot";
+import * as FileSystem from "expo-file-system";
+import Svg, {
+  Defs,
+  RadialGradient,
+  Stop,
+  Ellipse,
+  Path,
+} from "react-native-svg";
 import {
   Screen,
   HomeIndicator,
   Row,
   Flex,
   Box,
-  Center,
-  GradientBackground,
-  Typography,
   colors,
+  radius,
   ArrowLeftIcon,
   XMarkIcon,
   Logo,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { Button } from '../../components/Button';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { Button } from "../../components/Button";
+
+// ============================================
+// QUOTE MARK SVG COMPONENT
+// ============================================
+interface QuoteMarkProps {
+  variant: "open" | "close";
+  color?: string;
+}
+
+const QuoteMark: React.FC<QuoteMarkProps> = ({
+  variant,
+  color = colors.accent.purple,
+}) => {
+  return (
+    <View
+      style={{
+        width: 40,
+        height: 40,
+        transform: variant === "close" ? [{ rotate: "180deg" }] : [],
+      }}
+    >
+      <Svg width="40" height="40" viewBox="0 0 40 40" fill="none">
+        <Path
+          d="M8.93733 35.0206C6.24886 35.0206 4.06903 34.0676 2.39782 32.1615C0.799273 30.1821 0 27.6162 0 24.4639C0 20.3585 1.19891 16.5464 3.59673 13.0275C5.99455 9.43528 8.97366 6.75945 12.5341 5L13.188 6.31958C11.6621 7.49255 10.3179 8.99541 9.15531 10.8282C7.99273 12.6609 7.15713 14.9335 6.6485 17.646L8.93733 18.1959C11.4805 18.7823 13.4423 19.882 14.8229 21.4948C16.2761 23.0344 17.0027 24.9038 17.0027 27.1031C17.0027 29.449 16.2035 31.3551 14.6049 32.8213C13.079 34.2875 11.1898 35.0206 8.93733 35.0206ZM31.9346 35.0206C29.2461 35.0206 27.0663 34.0676 25.3951 32.1615C23.7965 30.1821 22.9973 27.6162 22.9973 24.4639C22.9973 20.3585 24.1962 16.5464 26.594 13.0275C28.9918 9.43528 31.9709 6.75945 35.5313 5L36.1853 6.31958C34.6594 7.49255 33.3152 8.99541 32.1526 10.8282C30.99 12.6609 30.1544 14.9335 29.6458 17.646L31.9346 18.1959C34.4777 18.7823 36.4396 19.882 37.8202 21.4948C39.2734 23.0344 40 24.9038 40 27.1031C40 29.449 39.2007 31.3551 37.6022 32.8213C36.0763 34.2875 34.1871 35.0206 31.9346 35.0206Z"
+          fill={color}
+        />
+      </Svg>
+    </View>
+  );
+};
+
+// ============================================
+// PURPLE GRADIENT ELLIPSE COMPONENT
+// ============================================
+const PurpleGradientEllipse: React.FC = () => {
+  return (
+    <View
+      style={{
+        position: "absolute",
+        top: -50,
+        left: -100,
+        width: 300,
+        height: 300,
+        zIndex: 0,
+      }}
+    >
+      <Svg width="100%" height="100%" viewBox="0 0 300 300">
+        <Defs>
+          <RadialGradient
+            id="purpleGradientQuote"
+            cx="50%"
+            cy="50%"
+            rx="50%"
+            ry="50%"
+          >
+            <Stop
+              offset="0%"
+              stopColor={colors.accent.purple}
+              stopOpacity="0.35"
+            />
+            <Stop
+              offset="25%"
+              stopColor={colors.accent.purple}
+              stopOpacity="0.25"
+            />
+            <Stop
+              offset="50%"
+              stopColor={colors.accent.purple}
+              stopOpacity="0.15"
+            />
+            <Stop
+              offset="75%"
+              stopColor={colors.accent.purple}
+              stopOpacity="0.06"
+            />
+            <Stop
+              offset="100%"
+              stopColor={colors.accent.purple}
+              stopOpacity="0"
+            />
+          </RadialGradient>
+        </Defs>
+        <Ellipse
+          cx="150"
+          cy="150"
+          rx="150"
+          ry="150"
+          fill="url(#purpleGradientQuote)"
+        />
+      </Svg>
+    </View>
+  );
+};
 
 // ============================================
 // TYPES
@@ -31,12 +131,12 @@ export interface QuoteScreenProps {
   onBack?: () => void;
   /** Called when user closes the flow */
   onClose?: () => void;
-  /** Called when user taps primary CTA */
-  onGetBackIntoWorld?: () => void;
   /** Called when user wants to start today's session */
   onStartSession?: () => void;
   /** Quote text */
   quote?: string;
+  /** Word to highlight in the quote */
+  highlight?: string;
   /** User's name */
   userName?: string;
 }
@@ -47,40 +147,143 @@ export interface QuoteScreenProps {
 export const QuoteScreen: React.FC<QuoteScreenProps> = ({
   onBack,
   onClose,
-  onGetBackIntoWorld,
   onStartSession,
   quote = "It's easy to miss the quiet good things. Today you noticed them",
+  highlight = "you",
   userName = "Kailash Sarma",
 }) => {
-  // Parse quote to highlight "you"
+  const viewShotRef = useRef<View>(null);
+
+  // Share the quote card as an image
+  const handleShare = async () => {
+    try {
+      if (!viewShotRef.current) {
+        // Fallback to text share
+        await Share.share({
+          message: `"${quote}"\n\n— Curated by steadyself for ${userName}`,
+          title: "Quote of the day",
+        });
+        return;
+      }
+
+      let uri: string | null = null;
+
+      if (Platform.OS === "android") {
+        // Use Skia's makeImageFromView for Android (more reliable with SVGs)
+        // Dynamic import to avoid crash if Skia native modules aren't linked
+        try {
+          const { makeImageFromView } =
+            await import("@shopify/react-native-skia");
+          const skImage = await makeImageFromView(viewShotRef);
+          if (skImage) {
+            // Encode to base64 directly using Skia's method
+            const base64 = skImage.encodeToBase64();
+            if (base64) {
+              // Save to a temporary file
+              const filePath = `${FileSystem.cacheDirectory}quote_${Date.now()}.png`;
+              await FileSystem.writeAsStringAsync(filePath, base64, {
+                encoding: FileSystem.EncodingType.Base64,
+              });
+              uri = filePath;
+            }
+          }
+        } catch (skiaError) {
+          if (__DEV__) console.error("Skia capture failed:", skiaError);
+          // Skia failed, will fall through to text share
+        }
+      } else {
+        // iOS: Use react-native-view-shot (works reliably on iOS)
+        try {
+          uri = await captureRef(viewShotRef, {
+            format: "png",
+            quality: 1.0,
+            result: "tmpfile",
+          });
+        } catch (captureError) {
+          if (__DEV__) console.error("View capture failed:", captureError);
+        }
+      }
+
+      // Share the image if we captured it
+      if (uri) {
+        if (Platform.OS === "ios") {
+          await Share.share({ url: uri });
+        } else {
+          // Android: Share file URI
+          await Share.share({
+            url: `file://${uri}`,
+            title: "Quote of the day",
+          });
+        }
+        return;
+      }
+
+      // Fallback to text share
+      await Share.share({
+        message: `"${quote}"\n\n— Curated by steadyself for ${userName}`,
+        title: "Quote of the day",
+      });
+    } catch (error: any) {
+      if (
+        error?.message?.includes("cancel") ||
+        error?.message?.includes("dismissed")
+      ) {
+        return; // User cancelled
+      }
+      // On any error, fall back to text sharing
+      try {
+        await Share.share({
+          message: `"${quote}"\n\n— Curated by steadyself for ${userName}`,
+          title: "Quote of the day",
+        });
+      } catch (shareError: any) {
+        if (
+          !shareError?.message?.includes("cancel") &&
+          !shareError?.message?.includes("dismissed")
+        ) {
+          if (__DEV__) console.error("Error sharing quote:", shareError);
+        }
+      }
+    }
+  };
+
+  // Parse quote to highlight the specified word in italic
   const renderQuote = () => {
-    const youIndex = quote.indexOf('you');
-    if (youIndex === -1) {
-      return <Typography variant="h1">{quote}</Typography>;
+    const quoteStyle = {
+      fontFamily: "DMSerifDisplay-Regular",
+      fontSize: 36,
+      lineHeight: 44,
+      color: colors.text.primary,
+    };
+    const highlightStyle = {
+      fontFamily: "DMSerifDisplay-Italic",
+      fontSize: 36,
+      lineHeight: 44,
+      color: colors.accent.purple,
+      // Note: fontStyle removed - Android doesn't handle both fontFamily italic AND fontStyle italic well
+    };
+
+    if (!highlight) {
+      return <Text style={quoteStyle}>{quote}</Text>;
     }
 
-    const before = quote.substring(0, youIndex);
-    const after = quote.substring(youIndex + 3);
+    // Find the highlight word (case-insensitive)
+    const lowerQuote = quote.toLowerCase();
+    const lowerHighlight = highlight.toLowerCase();
+    const index = lowerQuote.indexOf(lowerHighlight);
+
+    if (index === -1) {
+      return <Text style={quoteStyle}>{quote}</Text>;
+    }
+
+    const before = quote.substring(0, index);
+    const word = quote.substring(index, index + highlight.length);
+    const after = quote.substring(index + highlight.length);
 
     return (
-      <Text style={{
-        fontFamily: 'DMSerifDisplay-Regular',
-        fontSize: 36,
-        lineHeight: 43.2,
-        color: colors.text.primary,
-        position: 'absolute',
-        top: '50%',
-        left: 4,
-        right: 4,
-        transform: [{ translateY: -85 }],
-      }}>
+      <Text style={quoteStyle}>
         {before}
-        <Text style={{
-          fontFamily: 'DMSerifDisplay-Italic',
-          fontStyle: 'italic',
-          color: colors.accent.purple,
-          letterSpacing: 0.72,
-        }}>you</Text>
+        <Text style={highlightStyle}>{word}</Text>
         {after}
       </Text>
     );
@@ -106,74 +309,85 @@ export const QuoteScreen: React.FC<QuoteScreenProps> = ({
         />
       </Row>
 
-      {/* Quote Container */}
-      <Center flex={1} px="default">
-        {/* Purple Gradient Background */}
-        <GradientBackground variant="quote" />
-
-        {/* Quote Card */}
-        <Box
-          bgColor="elevated"
-          borderRadius="lg"
-          p="lg"
-          width="100%"
+      {/* Quote Card */}
+      <Flex flex={1} px="default" py="lg" justify="center">
+        <View
+          ref={viewShotRef}
+          collapsable={false}
+          style={{
+            borderRadius: radius.card,
+            overflow: "hidden",
+          }}
         >
-          <Flex gap="xl">
-            {/* Quote Content with marks */}
-            <Box position="relative" minHeight={283}>
-              {/* Opening Quote Mark */}
-              <Text style={{
-                fontFamily: 'DMSerifDisplay-Regular',
-                fontSize: 66,
-                lineHeight: 66,
-                color: colors.accent.purple,
-                position: 'absolute',
-                top: 0,
-                left: 0,
-              }}>"</Text>
+          <View style={{ backgroundColor: "#080808" }}>
+            <Box p="lg">
+              {/* Decorative gradient */}
+              <PurpleGradientEllipse />
 
-              {/* Quote Text */}
-              {renderQuote()}
-
-              {/* Closing Quote Mark */}
-              <Box position="absolute" bottom={0} right={0}>
-                <Text style={{
-                  fontFamily: 'DMSerifDisplay-Regular',
-                  fontSize: 66,
-                  lineHeight: 66,
-                  color: colors.accent.purple,
-                  transform: [{ rotate: '180deg' }],
-                }}>"</Text>
+              {/* Opening quote mark */}
+              <Box mb="md" style={{ zIndex: 1 }}>
+                <QuoteMark variant="open" />
               </Box>
-            </Box>
 
-            {/* Attribution */}
-            <Flex>
-              <Typography variant="body-lg" color="secondary">
-                — Curated by steadyself for
-              </Typography>
-              <Row>
-                <Text style={{ color: colors.product.darkElevated }}>— </Text>
-                <Typography variant="body-lg-semibold" color="accent">
-                  {userName}
-                </Typography>
+              {/* Quote text */}
+              <Box style={{ zIndex: 1 }}>{renderQuote()}</Box>
+
+              {/* Closing quote mark */}
+              <Row justify="flex-end" mt="md" mb="lg" style={{ zIndex: 1 }}>
+                <QuoteMark variant="close" />
               </Row>
-            </Flex>
 
-            {/* Logo */}
-            <Row justify="flex-end">
-              <Logo size="sm" />
-            </Row>
-          </Flex>
-        </Box>
-      </Center>
+              {/* Attribution */}
+              <Row style={{ zIndex: 1 }}>
+                <Text
+                  style={{
+                    fontFamily: "Rubik-SemiBold",
+                    fontSize: 18,
+                    lineHeight: 27,
+                    color: colors.text.secondary,
+                  }}
+                >
+                  —{" "}
+                </Text>
+                <Flex>
+                  <Text
+                    style={{
+                      fontFamily: "Rubik-SemiBold",
+                      fontSize: 18,
+                      lineHeight: 27,
+                      color: colors.text.secondary,
+                    }}
+                  >
+                    Curated by steadyself for
+                  </Text>
+                  <Text
+                    style={{
+                      fontFamily: "Rubik-SemiBold",
+                      fontSize: 18,
+                      lineHeight: 27,
+                      color: colors.accent.purple,
+                    }}
+                  >
+                    {userName}
+                  </Text>
+                </Flex>
+              </Row>
+
+              {/* Logo */}
+              <Row justify="flex-end" mt="md" style={{ zIndex: 1 }}>
+                <Logo size="lg" />
+              </Row>
+            </Box>
+          </View>
+        </View>
+      </Flex>
 
       {/* CTAs */}
       <Flex px="default" pt="sm" gap="default">
         <Button
-          label="Get back into the world and feel steady"
+          label="Share with the world"
           variant="filled"
-          onPress={onGetBackIntoWorld}
+          onPress={handleShare}
           fullWidth
         />
         <Button

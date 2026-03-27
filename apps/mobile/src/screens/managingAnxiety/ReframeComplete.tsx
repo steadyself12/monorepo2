@@ -4,9 +4,9 @@
  * Completion screen shown after 5-4-3-2-1 grounding exercise
  * Based on Figma design: node 50-5239
  */
-import React from 'react';
-import { View } from 'react-native';
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from 'react-native-svg';
+import React from "react";
+import { View } from "react-native";
+import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
 import {
   Screen,
   HomeIndicator,
@@ -19,10 +19,10 @@ import {
   radius,
   XMarkIcon,
   BlurredLogo,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { Button } from '../../components/Button';
-import { ProgressBar } from '../../components/ProgressBar';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { Button } from "../../components/Button";
+import { ProgressBar } from "../../components/ProgressBar";
 
 // ============================================
 // TYPES
@@ -43,7 +43,7 @@ const BeigeGradientEllipse: React.FC = () => {
   return (
     <View
       style={{
-        position: 'absolute',
+        position: "absolute",
         bottom: -50,
         right: -50,
         width: 300,
@@ -60,6 +60,9 @@ const BeigeGradientEllipse: React.FC = () => {
             ry="50%"
           >
             <Stop offset="0%" stopColor="#F2E4BB" stopOpacity="0.3" />
+            <Stop offset="25%" stopColor="#F2E4BB" stopOpacity="0.2" />
+            <Stop offset="50%" stopColor="#F2E4BB" stopOpacity="0.12" />
+            <Stop offset="75%" stopColor="#F2E4BB" stopOpacity="0.05" />
             <Stop offset="100%" stopColor="#F2E4BB" stopOpacity="0" />
           </RadialGradient>
         </Defs>
@@ -98,11 +101,7 @@ export const ReframeComplete: React.FC<ReframeCompleteProps> = ({
 
       {/* Progress Bar - All complete */}
       <Row px="default" py="xs">
-        <ProgressBar
-          totalSteps={7}
-          currentStep={7}
-          style={{ flex: 1 }}
-        />
+        <ProgressBar totalSteps={7} currentStep={7} style={{ flex: 1 }} />
       </Row>
 
       {/* Content Card */}
@@ -111,7 +110,7 @@ export const ReframeComplete: React.FC<ReframeCompleteProps> = ({
           bg={colors.tints.beige08}
           borderRadius={radius.card}
           p="xxl"
-          style={{ flex: 1, overflow: 'hidden' }}
+          style={{ flex: 1 }}
         >
           {/* Centered content */}
           <Flex flex={1} justify="center" align="center">

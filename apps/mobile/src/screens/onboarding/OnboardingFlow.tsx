@@ -5,7 +5,20 @@
  * Handles routing between all onboarding screens
  * Connected to backend for user data persistence
  */
-import React, { useState, useEffect, useRef } from 'react';
+import React, {
+  useState,
+  useEffect,
+  useRef,
+  useCallback,
+  Suspense,
+  lazy,
+} from "react";
+import { Alert, View, BackHandler } from "react-native";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+} from "react-native-reanimated";
 import {
   OnboardingSplash,
   OnboardingWelcome,
@@ -17,48 +30,45 @@ import {
   OnboardingWeAreHere,
   OnboardingSubscription,
   OnboardingEnableMic,
-  //OnboardingEnableNotifications,
+  OnboardingEnableNotifications,
   LoginSignInOptions,
   LoginWelcomeBack,
   LoginForgotPassword,
-} from './index';
-import { HomeScreen } from '../HomeScreen';
-import { MentalHealthHotlines } from '../settings';
-import { ManagingAnxietyFlow } from '../ManagingAnxietyFlow';
-import { SettingsFlow } from '../SettingsFlow';
-import { SamsaraFlow } from '../SamsaraFlow';
-import { Alert } from 'react-native';
-import { useAuth, useUser, useProgram } from '../../services';
-import { signInWithGoogle, signInWithApple } from '../../services/auth';
+} from "./index";
+import { HomeScreen } from "../HomeScreen";
+import { MentalHealthHotlines } from "../settings";
+import { ManagingAnxietyFlow } from "../ManagingAnxietyFlow";
+import { SettingsFlow } from "../SettingsFlow";
+import { SamsaraFlow } from "../SamsaraFlow";
+import { LoadingScreen } from "../../components/LoadingScreen";
+import { useAuth, useUser, useProgram } from "../../services";
+import { signInWithGoogle, signInWithApple } from "../../services/auth";
+import { colors } from "../../primitives";
 
 // ============================================
 // TYPES
 // ============================================
 export type OnboardingStep =
-  | 'splash'
-  | 'welcome'
-  | 'signUpOptions'
-  | 'emailSignUp'
-  | 'emailVerification'
-  | 'termsPrivacy'
-  | 'whatBringsYou'
-  | 'weAreHere'
-  | 'subscription'
-  | 'enableMic'
-  //| 'enableNotifications'
-  | 'home';
+  | "splash"
+  | "welcome"
+  | "signUpOptions"
+  | "emailSignUp"
+  | "emailVerification"
+  | "termsPrivacy"
+  | "whatBringsYou"
+  | "weAreHere"
+  | "subscription"
+  | "enableMic"
+  | "enableNotifications"
+  | "home";
 
 export type LoginStep =
-  | 'signInOptions'
-  | 'welcomeBack'
-  | 'forgotPassword'
-  | 'home';
+  | "signInOptions"
+  | "welcomeBack"
+  | "forgotPassword"
+  | "home";
 
-export type AppStep =
-  | 'settings'
-  | 'helpline'
-  | 'managingAnxiety'
-  | 'samsara';
+export type AppStep = "settings" | "helpline" | "managingAnxiety" | "samsara";
 
 export interface OnboardingFlowProps {
   /** Called when onboarding is complete */
@@ -72,278 +82,489 @@ export interface OnboardingFlowProps {
 // ============================================
 export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   onComplete,
-  initialStep = 'splash',
+  initialStep = "splash",
 }) => {
-  const [currentStep, setCurrentStep] = useState<OnboardingStep | LoginStep | AppStep>(initialStep);
+  const [currentStep, setCurrentStep] = useState<
+    OnboardingStep | LoginStep | AppStep
+  >(initialStep);
   const [isLoginFlow, setIsLoginFlow] = useState(false);
   const [selectedOptions, setSelectedOptions] = useState<string[]>([]);
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState("");
+  const [isLoading, setIsLoading] = useState(false);
+  const [showLoadingScreen, setShowLoadingScreen] = useState(false);
+  const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Show loading screen only after 3 seconds of loading
+  useEffect(() => {
+    if (isLoading) {
+      loadingTimerRef.current = setTimeout(() => {
+        setShowLoadingScreen(true);
+      }, 3000);
+    } else {
+      if (loadingTimerRef.current) {
+        clearTimeout(loadingTimerRef.current);
+        loadingTimerRef.current = null;
+      }
+      setShowLoadingScreen(false);
+    }
+
+    return () => {
+      if (loadingTimerRef.current) {
+        clearTimeout(loadingTimerRef.current);
+      }
+    };
+  }, [isLoading]);
+
+  // Smooth transition helper
+  const navigateTo = (step: OnboardingStep | LoginStep | AppStep) => {
+    setCurrentStep(step);
+  };
 
   // Backend hooks
-  const { signOut, sendPasswordResetEmail, isAuthenticated } = useAuth();
+  const {
+    signOut,
+    sendPasswordResetEmail,
+    isAuthenticated,
+    isLoading: authLoading,
+  } = useAuth();
   const { profile, updateContext, updateConsent } = useUser();
   const { progress: programProgress } = useProgram();
 
-  // Track auth state for detecting changes
-  const wasAuthenticated = useRef(isAuthenticated);
-  // Track if user started signup flow AND was not authenticated when they started
-  const [isNewSignup, setIsNewSignup] = useState(false);
   // Track pending email for verification
-  const [pendingEmail, setPendingEmail] = useState('');
+  const [pendingEmail, setPendingEmail] = useState("");
+
+  // Use refs to track auth flow state (refs don't cause re-renders and persist across renders)
+  const isInAuthFlowRef = useRef(false);
+  const wasAuthenticatedRef = useRef(isAuthenticated);
+
+  // Track minimum splash display time to prevent visual flash
+  const [splashMinTimeElapsed, setSplashMinTimeElapsed] = useState(false);
+  const splashStartTimeRef = useRef(Date.now());
+
+  // Start minimum splash timer on mount
+  useEffect(() => {
+    const MINIMUM_SPLASH_TIME = 1000; // 1 second minimum
+    const elapsed = Date.now() - splashStartTimeRef.current;
+    const remaining = Math.max(0, MINIMUM_SPLASH_TIME - elapsed);
+
+    const timer = setTimeout(() => {
+      setSplashMinTimeElapsed(true);
+    }, remaining);
+
+    return () => clearTimeout(timer);
+  }, []);
 
   // Handle auth state changes
   useEffect(() => {
-    const authJustBecameTrue = isAuthenticated && !wasAuthenticated.current;
+    const justBecameAuthenticated =
+      isAuthenticated && !wasAuthenticatedRef.current;
 
-    console.log('[OnboardingFlow] Auth effect', {
-      isAuthenticated,
-      wasAuthenticated: wasAuthenticated.current,
-      authJustBecameTrue,
-      isNewSignup,
-      isLoginFlow,
-      currentStep,
-    });
+    // Update ref for next render
+    wasAuthenticatedRef.current = isAuthenticated;
 
-    if (authJustBecameTrue) {
-      // User just became authenticated
-      if (isNewSignup) {
-        // New signup flow
-        if (currentStep === 'signUpOptions') {
-          // OAuth signup - go to terms
-          console.log('[OnboardingFlow] OAuth signup complete, going to terms');
-          setCurrentStep('termsPrivacy');
-        } else if (currentStep === 'emailVerification') {
-          // Email verified via deep link - go to terms
-          console.log('[OnboardingFlow] Email verified, going to terms');
-          setCurrentStep('termsPrivacy');
-        }
-        // For email signup at 'emailSignUp' step, onSubmit will navigate appropriately
-      } else if (isLoginFlow) {
-        // Login flow - go to home
-        console.log('[OnboardingFlow] Login complete, going to home');
-        setCurrentStep('home');
-      } else {
-        // Unexpected auth change (shouldn't happen in normal flow)
-        console.log('[OnboardingFlow] Unexpected auth change');
-      }
-    } else if (isAuthenticated && !isNewSignup && !isLoginFlow) {
-      // Already authenticated user (app restart with session)
-      const hasCompletedOnboarding = profile?.consent_flags?.dataCollection === true;
-
-      if (hasCompletedOnboarding && currentStep !== 'home' && !['settings', 'helpline', 'managingAnxiety', 'samsara'].includes(currentStep)) {
-        console.log('[OnboardingFlow] Returning user with completed onboarding, going to home');
-        setCurrentStep('home');
-      } else if (!hasCompletedOnboarding && currentStep === 'splash') {
-        console.log('[OnboardingFlow] Authenticated but onboarding incomplete, going to welcome');
-        setCurrentStep('welcome');
-      }
+    // Don't navigate while auth is still loading
+    if (authLoading) {
+      return;
     }
 
-    wasAuthenticated.current = isAuthenticated;
-  }, [isAuthenticated, currentStep, profile, isLoginFlow, isNewSignup]);
+    // Case 1: App restart - user is authenticated but on splash -> go to home
+    if (
+      isAuthenticated &&
+      currentStep === "splash" &&
+      !isInAuthFlowRef.current
+    ) {
+      if (!splashMinTimeElapsed) {
+        // Wait for minimum time to elapse
+        return;
+      }
+      navigateTo("home");
+      return;
+    }
+
+    // Case 1b: Auth finished loading but user is not authenticated - go to welcome
+    if (!isAuthenticated && currentStep === "splash" && splashMinTimeElapsed) {
+      navigateTo("welcome");
+      return;
+    }
+
+    // Case 2: User just verified email via deep link - on emailVerification screen
+    if (justBecameAuthenticated && currentStep === "emailVerification") {
+      navigateTo("termsPrivacy");
+      return;
+    }
+  }, [isAuthenticated, authLoading, currentStep, splashMinTimeElapsed]);
 
   // Computed values for HomeScreen
   const currentDay = programProgress?.currentDay || 1;
   const dayProgress = `Day ${currentDay} of 33`;
 
-  // OAuth handlers - use dedicated OAuth functions for proper deep link handling
+  // OAuth handlers - validate user type based on isNewUser from OAuth result
   const handleGoogleAuth = async () => {
+    setIsLoading(true);
     try {
       const result = await signInWithGoogle();
       if (result.success) {
-        // Auth state will be updated via onAuthStateChange, which triggers navigation
-        // No need to manually setCurrentStep here
-      } else if (result.error !== 'Sign in cancelled') {
-        Alert.alert('Sign In Failed', result.error || 'Could not sign in with Google');
+        await handleOAuthSuccess(result.isNewUser ?? false);
+      } else if (result.error !== "Sign in cancelled") {
+        Alert.alert(
+          "Sign In Failed",
+          result.error || "Could not sign in with Google",
+        );
       }
     } catch (error) {
-      Alert.alert('Error', 'Failed to sign in with Google');
+      Alert.alert("Error", "Failed to sign in with Google");
+    } finally {
+      setIsLoading(false);
     }
   };
 
   const handleAppleAuth = async () => {
+    setIsLoading(true);
     try {
       const result = await signInWithApple();
       if (result.success) {
-        // Auth state will be updated via onAuthStateChange, which triggers navigation
-        // No need to manually setCurrentStep here
-      } else if (result.error !== 'Sign in cancelled') {
-        Alert.alert('Sign In Failed', result.error || 'Could not sign in with Apple');
+        await handleOAuthSuccess(result.isNewUser ?? false);
+      } else if (result.error !== "Sign in cancelled") {
+        Alert.alert(
+          "Sign In Failed",
+          result.error || "Could not sign in with Apple",
+        );
       }
     } catch (error) {
-      Alert.alert('Error', 'Failed to sign in with Apple');
+      Alert.alert("Error", "Failed to sign in with Apple");
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Handle OAuth success - validate user type matches the flow
+  const handleOAuthSuccess = async (isNewUser: boolean) => {
+    if (!isLoginFlow) {
+      // SIGNUP FLOW
+      if (!isNewUser) {
+        // Existing user tried to sign up - error and sign out
+        Alert.alert(
+          "Account Already Exists",
+          "An account with this email already exists. Please sign in instead.",
+          [{ text: "OK" }],
+        );
+        await signOut();
+        isInAuthFlowRef.current = false;
+        navigateTo("welcome");
+      } else {
+        // New user - continue to onboarding
+        navigateTo("termsPrivacy");
+      }
+    } else {
+      // SIGNIN FLOW
+      if (isNewUser) {
+        // New user tried to sign in - account was created by OAuth
+        // Redirect them to complete onboarding instead of erroring
+        Alert.alert("Welcome!", "Let's complete your account setup.", [
+          { text: "Continue", onPress: () => {} },
+        ]);
+        // Treat as new signup and go through onboarding
+        setIsLoginFlow(false);
+        navigateTo("termsPrivacy");
+      } else {
+        // Existing user - go to home
+        isInAuthFlowRef.current = false;
+        navigateTo("home");
+      }
     }
   };
 
   // Forgot password handler
   const handleForgotPassword = () => {
-    setCurrentStep('forgotPassword');
+    navigateTo("forgotPassword");
   };
 
   const handleSendResetEmail = async (resetEmail: string) => {
+    setIsLoading(true);
     try {
       const result = await sendPasswordResetEmail(resetEmail);
       if (result.success) {
-        Alert.alert('Email Sent', 'Check your email for the password reset link.');
-        setCurrentStep('signInOptions');
+        Alert.alert(
+          "Email Sent",
+          "Check your email for the password reset link.",
+        );
+        navigateTo("signInOptions");
       } else {
-        Alert.alert('Error', result.error || 'Failed to send reset email');
+        Alert.alert("Error", result.error || "Failed to send reset email");
       }
     } catch (error) {
-      Alert.alert('Error', 'Failed to send reset email');
+      Alert.alert("Error", "Failed to send reset email");
+    } finally {
+      setIsLoading(false);
     }
   };
 
   // Main onboarding flow handlers
   const handleSplashReady = () => {
-    setCurrentStep('welcome');
+    // If auth is still loading, don't navigate yet - useEffect will handle it
+    if (authLoading) {
+      return;
+    }
+    // If user is already authenticated, go straight to home
+    if (isAuthenticated) {
+      navigateTo("home");
+      return;
+    }
+    // Not authenticated - go to welcome screen
+    navigateTo("welcome");
   };
 
   const handleGetStarted = () => {
-    setCurrentStep('signUpOptions');
     setIsLoginFlow(false);
-    // Only mark as new signup if user is NOT already authenticated
-    setIsNewSignup(!isAuthenticated);
+    isInAuthFlowRef.current = true; // Mark that we're starting an auth flow
+    navigateTo("signUpOptions");
   };
 
   const handleHaveAccount = () => {
-    setCurrentStep('signInOptions');
     setIsLoginFlow(true);
-    setIsNewSignup(false);
+    isInAuthFlowRef.current = true; // Mark that we're starting an auth flow
+    navigateTo("signInOptions");
   };
 
   const handleEmailSignUp = () => {
-    setCurrentStep('emailSignUp');
+    navigateTo("emailSignUp");
   };
 
-  const handleEmailSubmit = (submittedEmail: string, requiresEmailVerification: boolean) => {
+  const handleEmailSubmit = (
+    submittedEmail: string,
+    requiresEmailVerification: boolean,
+  ) => {
     // Auth is handled in the OnboardingEmailSignUp component
     // This is called after successful signup
     setEmail(submittedEmail);
     setPendingEmail(submittedEmail);
 
-    if (requiresEmailVerification) {
-      // Email confirmation is required - show verification screen
-      setCurrentStep('emailVerification');
-    } else {
-      // Email confirmation disabled (e.g., local dev) - skip to terms
-      setCurrentStep('termsPrivacy');
-    }
+    // Always go to email verification screen for email signup
+    // User can resend verification email from there if needed
+    navigateTo("emailVerification");
   };
 
   const handleEmailVerificationContinue = () => {
-    setCurrentStep('termsPrivacy');
+    navigateTo("termsPrivacy");
   };
 
   const handleTermsContinue = async () => {
+    setIsLoading(true);
     // Save consent to backend
     try {
-      await updateConsent({
-        dataCollection: true,
-        analytics: true,
-        aiFeatures: true,
-        crashReporting: true,
-      }, '1.0');
+      await updateConsent(
+        {
+          dataCollection: true,
+          analytics: true,
+          aiFeatures: true,
+          crashReporting: true,
+        },
+        "1.0",
+      );
     } catch (error) {
-      console.error('Failed to save consent:', error);
+      if (__DEV__) {
+        console.error("Failed to save consent:", error);
+      }
+    } finally {
+      setIsLoading(false);
     }
-    setCurrentStep('whatBringsYou');
+    navigateTo("whatBringsYou");
   };
 
   const handleWhatBringsYouContinue = async (options: string[]) => {
     setSelectedOptions(options);
+    setIsLoading(true);
     // Save motivations to user context
     try {
       await updateContext({
         motivations: options,
       } as Record<string, unknown>);
     } catch (error) {
-      console.error('Failed to save motivations:', error);
+      if (__DEV__) {
+        console.error("Failed to save motivations:", error);
+      }
+    } finally {
+      setIsLoading(false);
     }
-    setCurrentStep('weAreHere');
+    navigateTo("weAreHere");
   };
 
   const handleWeAreHereContinue = () => {
-    setCurrentStep('subscription');
+    navigateTo("subscription");
   };
 
-  const handleSubscriptionSelect = (plan: string, billing: 'monthly' | 'annual') => {
-    setCurrentStep('enableMic');
+  const handleSubscriptionSelect = async (
+    plan: string,
+    billing: "monthly" | "annual",
+  ) => {
+    setIsLoading(true);
+    // Save subscription preference to user context
+    try {
+      await updateContext({
+        subscription: {
+          plan,
+          billing,
+          selectedAt: new Date().toISOString(),
+        },
+      } as Record<string, unknown>);
+    } catch (error) {
+      if (__DEV__) {
+        console.error("Failed to save subscription:", error);
+      }
+    } finally {
+      setIsLoading(false);
+    }
+    navigateTo("enableMic");
   };
 
-  const handleEnableMicSkip = () => {
-    setIsNewSignup(false); // Onboarding complete
-    setCurrentStep('home');
+  const handleEnableMicSkip = async () => {
+    setIsLoading(true);
+    // Save mic preference as skipped
+    try {
+      await updateContext({
+        micEnabled: false,
+      } as Record<string, unknown>);
+    } catch (error) {
+      if (__DEV__) {
+        console.error("Failed to save mic preference:", error);
+      }
+    } finally {
+      setIsLoading(false);
+    }
+    navigateTo("enableNotifications");
   };
 
-  const handleEnableMicEnable = () => {
-    // Request microphone permission
-    setIsNewSignup(false); // Onboarding complete
-    setCurrentStep('home');
+  const handleEnableMicEnable = async () => {
+    setIsLoading(true);
+
+    let micPermissionGranted = false;
+    let speechPermissionGranted = false;
+
+    // Request microphone permission (for audio recording)
+    try {
+      const { requestRecordingPermissionsAsync } = require("expo-audio");
+      const { granted } = await requestRecordingPermissionsAsync();
+      micPermissionGranted = granted;
+    } catch (error) {
+      // expo-audio not available or error
+    }
+
+    // Request speech recognition permission (for voice-to-text) - optional
+    try {
+      const ExpoSpeechRecognition = require("expo-speech-recognition");
+      if (
+        ExpoSpeechRecognition &&
+        typeof ExpoSpeechRecognition.requestPermissionsAsync === "function"
+      ) {
+        const result = await ExpoSpeechRecognition.requestPermissionsAsync();
+        speechPermissionGranted = result.granted;
+      } else {
+        // Module exists but function not available - skip
+        speechPermissionGranted = true; // Don't block onboarding
+      }
+    } catch (error) {
+      // expo-speech-recognition not available - continue without it
+      speechPermissionGranted = true; // Don't block onboarding
+    }
+
+    const allPermissionsGranted =
+      micPermissionGranted && speechPermissionGranted;
+
+    // Save mic preference based on permission result
+    try {
+      await updateContext({
+        micEnabled: allPermissionsGranted,
+      } as Record<string, unknown>);
+    } catch (error) {
+      // Failed to save preference
+    } finally {
+      setIsLoading(false);
+    }
+
+    if (!allPermissionsGranted) {
+      const missingPermissions = [];
+      if (!micPermissionGranted) missingPermissions.push("microphone");
+      if (!speechPermissionGranted)
+        missingPermissions.push("speech recognition");
+
+      Alert.alert(
+        "Permissions Required",
+        `Please enable ${missingPermissions.join(" and ")} access in Settings to use voice features.`,
+        [{ text: "OK" }],
+      );
+    }
+
+    navigateTo("enableNotifications");
   };
 
-  /*const handleEnableNotificationsMaybeLater = () => {
-    setCurrentStep('home');
-  };*/
+  const handleEnableNotificationsMaybeLater = () => {
+    isInAuthFlowRef.current = false; // Onboarding complete
+    navigateTo("home");
+  };
 
-  /*const handleEnableNotificationsAllow = () => {
-    // Request notification permission
-    setCurrentStep('home');
-  };*/
+  const handleEnableNotificationsAllow = () => {
+    // Settings will be opened by the component, then navigate
+    isInAuthFlowRef.current = false; // Onboarding complete
+    navigateTo("home");
+  };
 
   // Login flow handlers
   const handleEmailSignIn = () => {
-    setCurrentStep('welcomeBack');
+    navigateTo("welcomeBack");
   };
 
   const handleLoginSubmit = () => {
     // Auth is handled in the LoginWelcomeBack component
     // This is called after successful login
-    setCurrentStep('home');
+    isInAuthFlowRef.current = false; // Login complete
+    navigateTo("home");
   };
 
   const handleBack = () => {
     // Simple back navigation - in a real app, you'd want a proper navigation stack
     switch (currentStep) {
-      case 'welcome':
-        setCurrentStep('splash');
+      case "welcome":
+        navigateTo("splash");
         break;
-      case 'signUpOptions':
-      case 'signInOptions':
-        setCurrentStep('welcome');
+      case "signUpOptions":
+      case "signInOptions":
+        navigateTo("welcome");
         break;
-      case 'emailSignUp':
-        setCurrentStep('signUpOptions');
+      case "emailSignUp":
+        navigateTo("signUpOptions");
         break;
-      case 'emailVerification':
-        setCurrentStep('emailSignUp');
+      case "emailVerification":
+        navigateTo("emailSignUp");
         break;
-      case 'termsPrivacy':
-        setCurrentStep('emailVerification');
+      case "termsPrivacy":
+        navigateTo("emailVerification");
         break;
-      case 'whatBringsYou':
-        setCurrentStep('termsPrivacy');
+      case "whatBringsYou":
+        navigateTo("termsPrivacy");
         break;
-      case 'weAreHere':
-        setCurrentStep('whatBringsYou');
+      case "weAreHere":
+        navigateTo("whatBringsYou");
         break;
-      case 'subscription':
-        setCurrentStep('weAreHere');
+      case "subscription":
+        navigateTo("weAreHere");
         break;
-      case 'enableMic':
-        setCurrentStep('subscription');
+      case "enableMic":
+        navigateTo("subscription");
         break;
-      case 'welcomeBack':
-        setCurrentStep('signInOptions');
+      case "enableNotifications":
+        navigateTo("enableMic");
         break;
-      case 'forgotPassword':
-        setCurrentStep('welcomeBack');
+      case "welcomeBack":
+        navigateTo("signInOptions");
         break;
-      case 'settings':
-      case 'helpline':
-      case 'managingAnxiety':
-      case 'samsara':
-        setCurrentStep('home');
+      case "forgotPassword":
+        navigateTo("welcomeBack");
+        break;
+      case "settings":
+      case "helpline":
+      case "managingAnxiety":
+      case "samsara":
+        navigateTo("home");
         break;
       default:
         break;
@@ -354,182 +575,227 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     onComplete?.();
   };
 
-  // Render current step
-  switch (currentStep) {
-    case 'splash':
-      return <OnboardingSplash onReady={handleSplashReady} />;
+  // Handle Android hardware back button
+  useEffect(() => {
+    const backAction = () => {
+      // Prevent back on splash and home screens
+      if (currentStep === "splash") {
+        return true; // Prevent default behavior (exiting app)
+      }
+      if (currentStep === "home") {
+        return false; // Allow default behavior (may exit app or minimize)
+      }
+      // For all other screens, navigate back within the flow
+      handleBack();
+      return true; // Prevent default behavior
+    };
 
-    case 'welcome':
-      return (
-        <OnboardingWelcome
-          onGetStarted={handleGetStarted}
-          onHaveAccount={handleHaveAccount}
-        />
-      );
+    const backHandler = BackHandler.addEventListener(
+      "hardwareBackPress",
+      backAction,
+    );
+    return () => backHandler.remove();
+  }, [currentStep]);
 
-    case 'signUpOptions':
-      return (
-        <OnboardingSignUpOptions
-          onBack={handleBack}
-          onEmailSignUp={handleEmailSignUp}
-          onGoogleSignUp={handleGoogleAuth}
-          onAppleSignUp={handleAppleAuth}
-        />
-      );
+  // Render screen content based on current step
+  const renderScreen = () => {
+    switch (currentStep) {
+      case "splash":
+        return <OnboardingSplash onReady={handleSplashReady} />;
 
-    case 'emailSignUp':
-      return (
-        <OnboardingEmailSignUp
-          onBack={handleBack}
-          onSubmit={handleEmailSubmit}
-        />
-      );
+      case "welcome":
+        return (
+          <OnboardingWelcome
+            onGetStarted={handleGetStarted}
+            onHaveAccount={handleHaveAccount}
+          />
+        );
 
-    case 'emailVerification':
-      return (
-        <OnboardingEmailVerification
-          email={pendingEmail || email}
-          onBack={handleBack}
-          onContinue={handleEmailVerificationContinue}
-        />
-      );
+      case "signUpOptions":
+        return (
+          <OnboardingSignUpOptions
+            onBack={handleBack}
+            onEmailSignUp={handleEmailSignUp}
+            onGoogleSignUp={handleGoogleAuth}
+            onAppleSignUp={handleAppleAuth}
+          />
+        );
 
-    case 'termsPrivacy':
-      return (
-        <OnboardingTermsPrivacy
-          onBack={handleBack}
-          onContinue={handleTermsContinue}
-        />
-      );
+      case "emailSignUp":
+        return (
+          <OnboardingEmailSignUp
+            onBack={handleBack}
+            onSubmit={handleEmailSubmit}
+          />
+        );
 
-    case 'whatBringsYou':
-      return (
-        <OnboardingWhatBringsYou
-          onBack={handleBack}
-          onContinue={handleWhatBringsYouContinue}
-          currentStep={1}
-          totalSteps={5}
-        />
-      );
+      case "emailVerification":
+        return (
+          <OnboardingEmailVerification
+            email={pendingEmail || email}
+            onBack={handleBack}
+            onContinue={handleEmailVerificationContinue}
+          />
+        );
 
-    case 'weAreHere':
-      return (
-        <OnboardingWeAreHere
-          onBack={handleBack}
-          onContinue={handleWeAreHereContinue}
-          currentStep={2}
-          totalSteps={5}
-        />
-      );
+      case "termsPrivacy":
+        return (
+          <OnboardingTermsPrivacy
+            onBack={handleBack}
+            onContinue={handleTermsContinue}
+          />
+        );
 
-    case 'subscription':
-      return (
-        <OnboardingSubscription
-          onBack={handleBack}
-          onSelectPlan={handleSubscriptionSelect}
-          currentStep={3}
-          totalSteps={5}
-        />
-      );
+      case "whatBringsYou":
+        return (
+          <OnboardingWhatBringsYou
+            onBack={handleBack}
+            onContinue={handleWhatBringsYouContinue}
+            currentStep={1}
+            totalSteps={5}
+          />
+        );
 
-    case 'enableMic':
-      return (
-        <OnboardingEnableMic
-          onBack={handleBack}
-          onEnable={handleEnableMicEnable}
-          onSkip={handleEnableMicSkip}
-          currentStep={5}
-          totalSteps={5}
-        />
-      );
+      case "weAreHere":
+        return (
+          <OnboardingWeAreHere
+            onBack={handleBack}
+            onContinue={handleWeAreHereContinue}
+            currentStep={2}
+            totalSteps={5}
+          />
+        );
 
-    /*case 'enableNotifications':
-      return (
-        <OnboardingEnableNotifications
-          onBack={handleBack}
-          onAllow={handleEnableNotificationsAllow}
-          onMaybeLater={handleEnableNotificationsMaybeLater}
-        />
-      );
-*/
-    case 'signInOptions':
-      return (
-        <LoginSignInOptions
-          onBack={handleBack}
-          onEmailSignIn={handleEmailSignIn}
-          onGoogleSignIn={handleGoogleAuth}
-          onAppleSignIn={handleAppleAuth}
-        />
-      );
+      case "subscription":
+        return (
+          <OnboardingSubscription
+            onBack={handleBack}
+            onSelectPlan={handleSubscriptionSelect}
+            currentStep={3}
+            totalSteps={5}
+          />
+        );
 
-    case 'welcomeBack':
-      return (
-        <LoginWelcomeBack
-          onBack={handleBack}
-          onSubmit={handleLoginSubmit}
-          onForgotPassword={handleForgotPassword}
-        />
-      );
+      case "enableMic":
+        return (
+          <OnboardingEnableMic
+            onBack={handleBack}
+            onEnable={handleEnableMicEnable}
+            onSkip={handleEnableMicSkip}
+            currentStep={5}
+            totalSteps={6}
+          />
+        );
 
-    case 'forgotPassword':
-      return (
-        <LoginForgotPassword
-          onBack={handleBack}
-          onEmailSent={() => setCurrentStep('signInOptions')}
-        />
-      );
+      case "enableNotifications":
+        return (
+          <OnboardingEnableNotifications
+            onBack={handleBack}
+            onAllow={handleEnableNotificationsAllow}
+            onMaybeLater={handleEnableNotificationsMaybeLater}
+          />
+        );
 
-    case 'home':
-      return (
-        <HomeScreen
-          onDailyTopic={() => setCurrentStep('managingAnxiety')}
-          onSettings={() => setCurrentStep('settings')}
-          onHelp={() => setCurrentStep('helpline')}
-          onSamsara={() => setCurrentStep('samsara')}
-          dayProgress={dayProgress}
-          topicTitle="Managing Anxiety"
-          topicSubtitle="Your journey to a calmer mind"
-        />
-      );
+      case "signInOptions":
+        return (
+          <LoginSignInOptions
+            onBack={handleBack}
+            onEmailSignIn={handleEmailSignIn}
+            onGoogleSignIn={handleGoogleAuth}
+            onAppleSignIn={handleAppleAuth}
+          />
+        );
 
-    case 'settings':
-      return (
-        <SettingsFlow
-          onExit={handleBack}
-          userName={profile?.display_name || 'User'}
-          userEmail={profile?.email || ''}
-          onLogout={async () => {
-            await signOut();
-            setCurrentStep('splash');
-          }}
-        />
-      );
+      case "welcomeBack":
+        return (
+          <LoginWelcomeBack
+            onBack={handleBack}
+            onSubmit={handleLoginSubmit}
+            onForgotPassword={handleForgotPassword}
+          />
+        );
 
-    case 'helpline':
-      return (
-        <MentalHealthHotlines
-          onBack={handleBack}
-        />
-      );
+      case "forgotPassword":
+        return (
+          <LoginForgotPassword
+            onBack={handleBack}
+            onEmailSent={() => navigateTo("signInOptions")}
+          />
+        );
 
-    case 'managingAnxiety':
-      return (
-        <ManagingAnxietyFlow
-          onExit={handleBack}
-        />
-      );
+      case "home":
+        return (
+          <HomeScreen
+            onDailyTopic={() => navigateTo("managingAnxiety")}
+            onSettings={() => navigateTo("settings")}
+            onHelp={() => navigateTo("helpline")}
+            onSamsara={() => navigateTo("samsara")}
+            dayProgress={dayProgress}
+            topicTitle="Managing Anxiety"
+            topicSubtitle="Your journey to a calmer mind"
+          />
+        );
 
-    case 'samsara':
-      return (
-        <SamsaraFlow
-          onExit={handleBack}
-          onComplete={handleBack}
-        />
-      );
+      case "settings":
+        return (
+          <SettingsFlow
+            onExit={handleBack}
+            userName={profile?.display_name || "User"}
+            userEmail={profile?.email || ""}
+            onLogout={async () => {
+              setIsLoading(true);
+              await signOut();
+              setIsLoading(false);
+              navigateTo("splash");
+            }}
+          />
+        );
 
-    default:
-      return <OnboardingSplash onReady={handleSplashReady} />;
-  }
+      case "helpline":
+        return <MentalHealthHotlines onBack={handleBack} />;
+
+      case "managingAnxiety":
+        return <ManagingAnxietyFlow onExit={handleBack} />;
+
+      case "samsara":
+        return (
+          <SamsaraFlow
+            onExit={handleBack}
+            onComplete={handleBack}
+            onStartSession={() => navigateTo("managingAnxiety")}
+            onEmergency={() => navigateTo("helpline")}
+          />
+        );
+
+      default:
+        return <OnboardingSplash onReady={handleSplashReady} />;
+    }
+  };
+
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.product.black }}>
+      {/* Screen content with smooth cross-fade transition */}
+      <Animated.View
+        key={currentStep}
+        entering={FadeIn.duration(300)}
+        exiting={FadeOut.duration(200)}
+        layout={LinearTransition.duration(250)}
+        style={{
+          flex: 1,
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          bottom: 0,
+        }}
+      >
+        {renderScreen()}
+      </Animated.View>
+
+      {/* Loading overlay - only shows after 3 seconds */}
+      {showLoadingScreen && <LoadingScreen />}
+    </View>
+  );
 };
 
 export default OnboardingFlow;

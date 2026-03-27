@@ -4,7 +4,8 @@
  * 2x2 grid of benefit cards
  * Based on Figma design: node 135-21852
  */
-import React from 'react';
+import React from "react";
+import { TouchableOpacity, Text } from "react-native";
 import {
   Screen,
   HomeIndicator,
@@ -14,11 +15,15 @@ import {
   ArrowLeftIcon,
   colors,
   radius,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { ProgressBar } from '../../components/ProgressBar';
-import { Button } from '../../components/Button';
-import { TriangleIcon, HeartIcon, YinYangIcon, SproutIcon } from '../../primitives';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { ProgressBar } from "../../components/ProgressBar";
+import {
+  TriangleIcon,
+  HeartIcon,
+  YinYangIcon,
+  SproutIcon,
+} from "../../primitives";
 
 // ============================================
 // TYPES
@@ -39,24 +44,24 @@ export interface OnboardingWeAreHereProps {
 // ============================================
 const BENEFITS = [
   {
-    icon: 'triangle',
+    icon: "triangle",
     iconColor: colors.accent.purple,
-    title: 'Ground yourself during moments of crisis',
+    title: "Ground yourself during moments of crisis",
   },
   {
-    icon: 'heart',
+    icon: "heart",
     iconColor: colors.primary.blue,
-    title: 'Find steady when anxiety hits',
+    title: "Find steady when anxiety hits",
   },
   {
-    icon: 'yin-yang',
+    icon: "yin-yang",
     iconColor: colors.secondary.amber,
-    title: 'Stay grounded through the day',
+    title: "Stay grounded through the day",
   },
   {
-    icon: 'sprout',
+    icon: "sprout",
     iconColor: colors.secondary.sunriseBeige,
-    title: 'Strengthen your everyday wellbeing',
+    title: "Strengthen your everyday wellbeing",
   },
 ];
 
@@ -65,13 +70,13 @@ const BENEFITS = [
 // ============================================
 const renderIcon = (type: string, color: string, size: number = 24) => {
   switch (type) {
-    case 'triangle':
+    case "triangle":
       return <TriangleIcon color={color} size={size} />;
-    case 'heart':
+    case "heart":
       return <HeartIcon color={color} size={size} />;
-    case 'yin-yang':
+    case "yin-yang":
       return <YinYangIcon color={color} size={size} />;
-    case 'sprout':
+    case "sprout":
       return <SproutIcon color={color} size={size} />;
     default:
       return null;
@@ -108,14 +113,24 @@ export const OnboardingWeAreHere: React.FC<OnboardingWeAreHereProps> = ({
 
       {/* Title - Bigger and Centered */}
       <Flex align="center" px="default" pt="default" pb="lg">
-        <Typography variant="h1" color="primary" style={{ textAlign: 'center' }}>
-          We're here to{'\n'}help you steady:
+        <Typography
+          variant="h1"
+          color="primary"
+          style={{ textAlign: "center" }}
+        >
+          We're here to{"\n"}help you steady:
         </Typography>
       </Flex>
 
       <Flex flex={1} px="default" pb="default" justify="space-between">
         {/* Benefit Cards Grid - 2x2 */}
-        <Flex row wrap="wrap" gap="sm" flex={1} justify="space-between" align="flex-start">
+        <Flex
+          row
+          wrap="wrap"
+          gap="sm"
+          justify="space-between"
+          align="flex-start"
+        >
           {BENEFITS.map((benefit, index) => (
             <Box
               key={index}
@@ -123,7 +138,7 @@ export const OnboardingWeAreHere: React.FC<OnboardingWeAreHereProps> = ({
               borderRadius={radius.md}
               p="default"
               width="48%"
-              height={220}
+              height={200}
             >
               <Flex gap="md" align="flex-start" flex={1}>
                 {/* Icon with dark circular background - color is in the icon itself */}
@@ -133,8 +148,8 @@ export const OnboardingWeAreHere: React.FC<OnboardingWeAreHereProps> = ({
                   width={64}
                   height={64}
                   style={{
-                    alignItems: 'center',
-                    justifyContent: 'center',
+                    alignItems: "center",
+                    justifyContent: "center",
                   }}
                 >
                   {renderIcon(benefit.icon, benefit.iconColor, 32)}
@@ -148,20 +163,28 @@ export const OnboardingWeAreHere: React.FC<OnboardingWeAreHereProps> = ({
         </Flex>
 
         {/* Continue Button */}
-        <Flex pt="lg">
-          <Button
-            label="Continue"
-            variant="filled"
-            onPress={onContinue}
-            fullWidth
+        <TouchableOpacity
+          onPress={onContinue}
+          activeOpacity={0.7}
+          style={{
+            backgroundColor: colors.product.white,
+            height: 56,
+            borderRadius: 28,
+            alignItems: "center",
+            justifyContent: "center",
+            marginBottom: 12,
+          }}
+        >
+          <Text
             style={{
-              backgroundColor: colors.product.white,
-            }}
-            labelStyle={{
               color: colors.product.black,
+              fontSize: 16,
+              fontWeight: "600",
             }}
-          />
-        </Flex>
+          >
+            Continue
+          </Text>
+        </TouchableOpacity>
       </Flex>
 
       <HomeIndicator />

@@ -4,7 +4,7 @@
  * A screen container primitive with SafeAreaView, StatusBar, and common layout.
  * Used as the root component for all screens.
  */
-import React from 'react';
+import React from "react";
 import {
   View,
   StatusBar,
@@ -13,9 +13,9 @@ import {
   Platform,
   ViewStyle,
   StyleProp,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { colors } from './colors';
+} from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { colors } from "./colors";
 
 // ============================================
 // TYPES
@@ -23,7 +23,7 @@ import { colors } from './colors';
 export interface ScreenProps {
   children: React.ReactNode;
   /** Background color preset */
-  bg?: 'black' | 'white' | 'surface';
+  bg?: "black" | "white" | "surface";
   /** Custom background color */
   bgColor?: string;
   /** Status bar style */
@@ -43,12 +43,15 @@ export interface ScreenProps {
 // ============================================
 // HELPER FUNCTIONS
 // ============================================
-const getBgColor = (bg: ScreenProps['bg']): string => {
+const getBgColor = (bg: ScreenProps["bg"]): string => {
   switch (bg) {
-    case 'white': return colors.product.white;
-    case 'surface': return colors.product.darkSurface;
-    case 'black':
-    default: return colors.product.black;
+    case "white":
+      return colors.product.white;
+    case "surface":
+      return colors.product.darkSurface;
+    case "black":
+    default:
+      return colors.product.black;
   }
 };
 
@@ -57,9 +60,9 @@ const getBgColor = (bg: ScreenProps['bg']): string => {
 // ============================================
 export const Screen: React.FC<ScreenProps> = ({
   children,
-  bg = 'black',
+  bg = "black",
   bgColor,
-  statusBar = 'light-content',
+  statusBar = "light-content",
   keyboardAvoiding = false,
   keyboardOffset = 0,
   style,
@@ -81,7 +84,7 @@ export const Screen: React.FC<ScreenProps> = ({
     return (
       <KeyboardAvoidingView
         style={{ flex: 1, backgroundColor }}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        behavior={Platform.OS === "ios" ? "padding" : "height"}
         keyboardVerticalOffset={keyboardOffset}
       >
         <StatusBar barStyle={statusBar} backgroundColor={backgroundColor} />
@@ -102,22 +105,16 @@ export interface HomeIndicatorProps {
   color?: string;
 }
 
-export const HomeIndicator: React.FC<HomeIndicatorProps> = ({
-  color = '#D9D9D9',
-}) => (
-  <View style={{
-    height: 34,
-    justifyContent: 'flex-end',
-    alignItems: 'center',
-    paddingBottom: 8,
-  }}>
-    <View style={{
-      width: 144,
-      height: 5,
-      backgroundColor: color,
-      borderRadius: 100,
-    }} />
-  </View>
-);
+/**
+ * HomeIndicator - A spacer component for bottom safe area
+ * Note: iOS handles the home indicator natively, so this just provides
+ * consistent bottom spacing. On Android, it provides equivalent spacing.
+ * The actual visual indicator is handled by the OS.
+ */
+export const HomeIndicator: React.FC<HomeIndicatorProps> = () => {
+  // Just return a small spacer - the OS handles the actual home indicator
+  // This prevents duplicate indicators and works on both platforms
+  return <View style={{ height: Platform.OS === "ios" ? 8 : 16 }} />;
+};
 
 export default Screen;

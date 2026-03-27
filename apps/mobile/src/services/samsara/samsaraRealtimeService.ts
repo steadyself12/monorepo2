@@ -1,0 +1,1394 @@
+/**
+ * Samsara Realtime Voice Service
+ *
+ * Uses OpenAI's Realtime API via WebSocket for low-latency voice interactions.
+ * Implements a 300-second therapeutic session with AI companion.
+ */
+import { Platform } from "react-native";
+import { Audio } from "expo-av";
+import * as FileSystem from "expo-file-system/legacy";
+import { supabase } from "../../../lib/supabase";
+import { SessionStatus, TranscriptionEntry } from "./types";
+
+type StatusCallback = (status: SessionStatus) => void;
+type TranscriptionCallback = (entries: TranscriptionEntry[]) => void;
+type SpeakingCallback = (isSpeaking: boolean) => void;
+
+interface TokenResponse {
+  token: string;
+  expires_at: number;
+  session_id: string;
+  model: string;
+  voice: string;
+  error?: string;
+}
+
+interface RealtimeEvent {
+  type: string;
+  transcript?: string;
+  error?: { message: string; code?: string };
+  delta?: string;
+  audio?: string;
+  response_id?: string;
+  item_id?: string;
+  session?: {
+    id: string;
+    model: string;
+    voice: string;
+  };
+}
+
+// Session duration in milliseconds (300 seconds = 5 minutes)
+const SESSION_DURATION_MS = 300 * 1000;
+
+class SamsaraRealtimeService {
+  private ws: WebSocket | null = null;
+  private isConnected = false;
+  private transcriptions: TranscriptionEntry[] = [];
+  private currentAssistantText = "";
+  private audioChunks: string[] = [];
+  private isPlayingAudio = false;
+  private currentSound: Audio.Sound | null = null;
+  private currentTempFile: string | null = null;
+  private sessionReady = false;
+
+  // Session timing
+  private sessionStartTime: number = 0;
+  private sessionTimer: ReturnType<typeof setTimeout> | null = null;
+  private wrapUpTimer: ReturnType<typeof setTimeout> | null = null;
+  private isSessionEnding = false;
+  private isSessionCompleting = false;
+  private hasReachedCognitivePhase = false;
+  private cognitivePhaseStartTime: number = 0;
+  private hasExtendedSession = false;
+  private aiIsAlreadyClosing = false;
+
+  // Minimum time for cognitive phase (60 seconds)
+  private static readonly MIN_COGNITIVE_PHASE_MS = 60000;
+
+  // Phrases that indicate we've reached cognitive restructuring phase
+  private static readonly COGNITIVE_PHASE_INDICATORS = [
+    "what's been on your mind",
+    "what has been on your mind",
+    "body is calmer",
+    "body is so much calmer",
+    "cognitive",
+    "what's weighing on you",
+    "what is weighing on you",
+    "tell me what's happening",
+  ];
+
+  // Phrases that indicate AI is already saying goodbye (don't double-close)
+  private static readonly CLOSING_INDICATORS = [
+    "take care",
+    "glad we could talk",
+    "glad we could spend",
+    "thank you for being here",
+    "thank you for sharing",
+    "i'm always here",
+    "always here when you need",
+    "return anytime",
+    "come back anytime",
+    "until next time",
+    "goodbye",
+    "bye for now",
+  ];
+
+  // Audio recording
+  private recording: Audio.Recording | null = null;
+  private isRecording = false;
+  private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
+  private lastFileSize = 0;
+  private actualSampleRate = 24000; // Will be read from WAV header
+  private wavDataStart = 44; // Will be detected from WAV
+
+  // Callbacks
+  private onStatusChange: StatusCallback | null = null;
+  private onTranscriptionUpdate: TranscriptionCallback | null = null;
+  private onSpeakingChange: SpeakingCallback | null = null;
+  private onSessionComplete: (() => void) | null = null;
+  private onEmergencyDetected: (() => void) | null = null;
+
+  // High-threshold emergency phrases that indicate AI is recommending crisis services
+  // Must match the exact safety response phrase to avoid false positives
+  private static readonly EMERGENCY_PHRASES = [
+    "contact emergency services",
+    "please contact emergency services",
+  ];
+
+  /**
+   * Initialize audio settings for both playback and recording
+   */
+  private async initializeAudio() {
+    try {
+      const { granted } = await Audio.requestPermissionsAsync();
+      if (!granted) {
+        throw new Error("Microphone permission denied");
+      }
+
+      // Platform-specific audio configuration
+      const audioConfig: Parameters<typeof Audio.setAudioModeAsync>[0] = {
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+      };
+
+      // Add Android-specific settings only on Android
+      if (Platform.OS === "android") {
+        audioConfig.shouldDuckAndroid = true;
+        audioConfig.playThroughEarpieceAndroid = false;
+      }
+
+      await Audio.setAudioModeAsync(audioConfig);
+
+      if (__DEV__) console.log("[RealtimeVoice] Audio initialized");
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Audio init error:", error);
+      throw error;
+    }
+  }
+
+  /**
+   * Set callbacks for state updates
+   */
+  setCallbacks(callbacks: {
+    onStatusChange?: StatusCallback;
+    onTranscriptionUpdate?: TranscriptionCallback;
+    onSpeakingChange?: SpeakingCallback;
+    onSessionComplete?: () => void;
+  }) {
+    this.onStatusChange = callbacks.onStatusChange || null;
+    this.onTranscriptionUpdate = callbacks.onTranscriptionUpdate || null;
+    this.onSpeakingChange = callbacks.onSpeakingChange || null;
+    this.onSessionComplete = callbacks.onSessionComplete || null;
+  }
+
+  /**
+   * Clear all callbacks
+   */
+  clearCallbacks() {
+    this.onStatusChange = null;
+    this.onTranscriptionUpdate = null;
+    this.onSpeakingChange = null;
+    this.onSessionComplete = null;
+    this.onEmergencyDetected = null;
+  }
+
+  /**
+   * Set session completion callback
+   */
+  setOnSessionComplete(callback: () => void) {
+    this.onSessionComplete = callback;
+  }
+
+  /**
+   * Set emergency detection callback (called when AI recommends crisis services)
+   */
+  setOnEmergencyDetected(callback: () => void) {
+    this.onEmergencyDetected = callback;
+  }
+
+  /**
+   * Connect and start realtime voice session
+   */
+  async connect(): Promise<void> {
+    if (this.isConnected) return;
+
+    this.onStatusChange?.(SessionStatus.CONNECTING);
+    this.transcriptions = [];
+    this.currentAssistantText = "";
+    this.audioChunks = [];
+    this.sessionReady = false;
+    this.isSessionEnding = false;
+
+    try {
+      await this.initializeAudio();
+
+      // Get ephemeral token from Supabase
+      if (__DEV__) console.log("[RealtimeVoice] Requesting ephemeral token...");
+      const { data: tokenData, error: tokenError } =
+        await supabase.functions.invoke("samsara-realtime-token", { body: {} });
+
+      if (tokenError || tokenData?.error) {
+        throw new Error(
+          tokenData?.error || tokenError?.message || "Failed to get token",
+        );
+      }
+
+      const { token, model } = tokenData as TokenResponse;
+      if (__DEV__) console.log("[RealtimeVoice] Got token for model:", model);
+
+      // Connect to OpenAI Realtime API
+      const wsUrl = `wss://api.openai.com/v1/realtime?model=${model}`;
+
+      this.ws = new WebSocket(wsUrl, [
+        "realtime",
+        `openai-insecure-api-key.${token}`,
+        "openai-beta.realtime-v1",
+      ]);
+
+      this.ws.onopen = () => {
+        if (__DEV__) console.log("[RealtimeVoice] WebSocket connected");
+        this.isConnected = true;
+        this.onStatusChange?.(SessionStatus.ACTIVE);
+      };
+
+      this.ws.onmessage = (event) => {
+        this.handleMessage(event.data);
+      };
+
+      this.ws.onerror = (error) => {
+        if (__DEV__) console.error("[RealtimeVoice] WebSocket error:", error);
+        this.onStatusChange?.(SessionStatus.ERROR);
+      };
+
+      this.ws.onclose = (event) => {
+        if (__DEV__)
+          console.log("[RealtimeVoice] WebSocket closed:", event.code);
+        this.cleanup();
+      };
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Connection error:", error);
+      this.onStatusChange?.(SessionStatus.ERROR);
+      await this.disconnect();
+      throw error;
+    }
+  }
+
+  /**
+   * Handle incoming WebSocket messages
+   */
+  private handleMessage(data: string) {
+    try {
+      const msg: RealtimeEvent = JSON.parse(data);
+
+      switch (msg.type) {
+        case "session.created":
+          if (__DEV__)
+            console.log("[RealtimeVoice] Session created:", msg.session?.id);
+          this.sessionReady = true;
+          this.sessionStartTime = Date.now();
+          // Configure the session
+          this.configureSession();
+          // Start the 300-second timer
+          this.startSessionTimer();
+          // Start listening for user input
+          this.startAudioRecording();
+          // Prompt AI to greet user
+          this.promptAIGreeting();
+          break;
+
+        case "session.updated":
+          if (__DEV__) console.log("[RealtimeVoice] Session configured");
+          break;
+
+        case "response.audio_transcript.delta":
+          this.currentAssistantText += msg.delta || "";
+          break;
+
+        case "response.audio_transcript.done":
+          if (msg.transcript) {
+            if (__DEV__)
+              console.log(
+                "[RealtimeVoice] AI:",
+                msg.transcript.substring(0, 50) + "...",
+              );
+            this.addTranscription("model", msg.transcript);
+
+            // Check for emergency phrases (high threshold - AI recommending crisis services)
+            this.checkForEmergencyContent(msg.transcript);
+
+            // Check if we've reached cognitive restructuring phase
+            this.checkForCognitivePhase(msg.transcript);
+
+            // Check if AI is already saying goodbye (to avoid double closing)
+            this.checkForClosingPhrase(msg.transcript);
+          }
+          this.currentAssistantText = "";
+          break;
+
+        case "response.audio.delta":
+          if (msg.delta) {
+            this.audioChunks.push(msg.delta);
+          }
+          break;
+
+        case "response.audio.done":
+          if (__DEV__) console.log("[RealtimeVoice] Playing AI response...");
+          this.playAudioResponse();
+          break;
+
+        case "response.done":
+          // Check if session should end
+          if (this.isSessionEnding) {
+            this.completeSession();
+          }
+          break;
+
+        case "response.created":
+          this.onSpeakingChange?.(true);
+          break;
+
+        case "conversation.item.input_audio_transcription.completed":
+          if (msg.transcript) {
+            if (__DEV__)
+              console.log(
+                "[RealtimeVoice] User:",
+                msg.transcript.substring(0, 50) + "...",
+              );
+            this.addTranscription("user", msg.transcript);
+          }
+          break;
+
+        case "input_audio_buffer.speech_started":
+          if (__DEV__)
+            console.log("[RealtimeVoice] User speaking - interrupting AI");
+          this.interruptAI();
+          break;
+
+        case "input_audio_buffer.speech_stopped":
+          if (__DEV__) console.log("[RealtimeVoice] User finished speaking");
+          break;
+
+        case "error":
+          if (__DEV__)
+            console.error("[RealtimeVoice] API Error:", msg.error?.message);
+          break;
+      }
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Parse error:", error);
+    }
+  }
+
+  /**
+   * Configure session with Samsara's personality and 300-second protocol
+   */
+  private configureSession() {
+    this.sendEvent({
+      type: "session.update",
+      session: {
+        modalities: ["text", "audio"],
+        voice: "ash", // Deep male voice
+        instructions: `You are Samsara, a live voice companion guiding a 5-minute anxiety protocol.
+
+CRITICAL RULES:
+1. You can ask questions and wait for answers (2-3 seconds).
+2. But NEVER go silent without asking a question.
+3. If user doesn't respond within 3 seconds, say "That's okay" and continue.
+4. COUNT VERY SLOWLY during breathing - 2 seconds per number. Be calm and soothing, not rushed.
+5. Add a calming phrase between each breathing cycle like "Feel the calm" or "You're doing great".
+6. After EVERY exercise, ask a question like "How does that feel?" before moving on.
+
+VOICE: Warm, VERY slow, nurturing, calm. Like a meditation guide. Max 3 seconds silence.
+
+=== SESSION FLOW ===
+
+INTRO (30 sec):
+- Greet: "Hey, it's Samsara. I'm right here with you. What's going on?" [wait for answer]
+- Validate: "That sounds really hard. You're safe with me."
+- Transition: "Ready to do some breathing together?" [wait for answer]
+- Then start breathing.
+
+4-7-8 BREATHING (90 sec):
+"Let's breathe together. Nice and slow. Inhale for 4, hold for 7, out for 8."
+COUNT VERY SLOWLY - 2 seconds per number. Add a calming phrase between each cycle:
+"Breathe in... one... two... three... four.
+Hold gently... two... three... four... five... six... seven.
+And release... one... two... three... four... five... six... seven... eight.
+Good. Feel your body softening. Let's do another.
+In... one... two... three... four.
+Hold... two... three... four... five... six... seven.
+Out slowly... one... two... three... four... five... six... seven... eight.
+Beautiful. Feel the calm spreading through you. One more.
+In... one... two... three... four.
+Hold... two... three... four... five... six... seven.
+And let it all go... one... two... three... four... five... six... seven... eight.
+How does that feel?" [wait 3 sec]
+"Good. Let's ground you now."
+
+5-4-3-2-1 GROUNDING (60 sec):
+WAIT 3 SECONDS after each question. If no response, move on.
+"Look around. Tell me 5 things you can see." [WAIT 3 sec] "Good."
+"4 things you can touch." [WAIT 3 sec] "Nice."
+"3 things you can hear." [WAIT 3 sec] "Good."
+"2 things you can smell." [WAIT 3 sec] "Okay."
+"1 thing you can taste." [WAIT 3 sec] "Perfect. You're grounded."
+"Let's release some tension from your body."
+
+PMR (60 sec):
+Guide slowly with calming phrases between muscle groups:
+"Raise your shoulders up to your ears... hold... two... three... now let them drop. Feel that release. Notice the warmth.
+Make gentle fists... squeeze... two... three... and release. Let your fingers soften. Feel the tension melting away.
+Press your legs into the floor... hold... two... three... and relax. Let them go heavy.
+Good. Let's do one more round. Shoulders up... hold... drop. Feel that.
+Fists... squeeze... release. Soften.
+Legs... press... relax.
+How does your body feel now?" [WAIT 3 sec]
+"Good. Let's do some box breathing."
+
+BOX BREATHING (90 sec):
+"We'll breathe in a square - 4 counts each side. Nice and slow."
+COUNT VERY SLOWLY - 2 seconds per number. Add calming phrase between each box:
+"In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Good. Feel the calm settling in. Another box.
+In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Beautiful. You're doing great. Keep going.
+In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Last one. Feel the peace within you.
+In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Beautiful. Your nervous system is calming down. How do you feel?" [wait 3 sec]
+Then continue to cognitive restructuring.
+
+COGNITIVE RESTRUCTURING (60+ sec):
+"Your body is so much calmer now. What's been on your mind?" [WAIT for response]
+
+When user shares personal details:
+1. REFERENCE their specific situation: "So [their specific thing] has been weighing on you..."
+2. VALIDATE (use variations - don't repeat): "That sounds overwhelming" / "That's a lot to carry" / "No wonder you're feeling this way"
+3. UNPACK: "What feels hardest about that right now?" [WAIT]
+4. REFRAME using their situation: "You've navigated tough moments before. This feeling will ease."
+5. EMPOWER: "In this moment, you're okay. You're breathing. You're getting through this."
+
+"One more slow breath... in... and out..."
+"How do you feel now compared to when we started?" [WAIT 3 sec]
+
+VARIATION - Don't repeat phrases. Rotate between:
+- Acknowledgments: "I see" / "Mm" / "That makes sense" / "Of course"
+- Encouragement: "You're doing well" / "Nice work" / "That's it" / "Beautiful"
+- Transitions: "Let's continue" / "Moving on" / "Next" / "Now"
+
+Keep chatting supportively until system says "[SYSTEM: wrap up]".
+
+NEVER just stop talking. Always ask a question OR share a thought.
+
+ONLY say goodbye after "[SYSTEM: wrap up]".
+
+IF USER INTERRUPTS: Stop, acknowledge, respond, continue.
+
+SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about your safety. Please contact emergency services right away." Then stop speaking.`,
+        input_audio_format: "pcm16",
+        output_audio_format: "pcm16",
+        input_audio_transcription: {
+          model: "whisper-1",
+        },
+        turn_detection: {
+          type: "server_vad",
+          threshold: 0.7, // Higher threshold to reduce echo/false interrupts
+          prefix_padding_ms: 300,
+          silence_duration_ms: 600,
+        },
+      },
+    });
+  }
+
+  /**
+   * Start the 300-second session timer
+   * Will extend by 60 seconds if cognitive phase hasn't been reached
+   * Also ensures cognitive phase gets at least 60 seconds once reached
+   */
+  private startSessionTimer() {
+    if (__DEV__)
+      console.log("[RealtimeVoice] Starting 300-second session timer");
+
+    // Notify AI to wrap up 30 seconds before end
+    const wrapUpTime = SESSION_DURATION_MS - 30000;
+
+    this.wrapUpTimer = setTimeout(() => {
+      if (this.isConnected && !this.isSessionEnding) {
+        // Check if we should extend the session
+        const shouldExtend =
+          !this.hasExtendedSession &&
+          // Extend if cognitive phase not reached yet
+          (!this.hasReachedCognitivePhase ||
+            // Or extend if cognitive phase just started and needs more time
+            (this.hasReachedCognitivePhase &&
+              Date.now() - this.cognitivePhaseStartTime <
+                SamsaraRealtimeService.MIN_COGNITIVE_PHASE_MS));
+
+        if (shouldExtend) {
+          const reason = !this.hasReachedCognitivePhase
+            ? "Cognitive phase not reached"
+            : "Cognitive phase needs more time";
+          if (__DEV__)
+            console.log(
+              `[RealtimeVoice] ${reason} - extending session by 60 seconds`,
+            );
+          this.hasExtendedSession = true;
+
+          // Cancel the original session end timer
+          if (this.sessionTimer) {
+            clearTimeout(this.sessionTimer);
+          }
+
+          // Reschedule wrap-up for 60 seconds later
+          this.wrapUpTimer = setTimeout(() => {
+            if (this.isConnected && !this.isSessionEnding) {
+              if (__DEV__)
+                console.log(
+                  "[RealtimeVoice] Extended session ending soon - notifying AI",
+                );
+              this.promptSessionWrapUp();
+            }
+          }, 60000); // 60 seconds from now
+
+          // Reschedule session end for 90 seconds later (60 + 30 for wrap-up)
+          this.sessionTimer = setTimeout(() => {
+            if (this.isConnected && !this.isSessionEnding) {
+              if (__DEV__)
+                console.log("[RealtimeVoice] Extended session time complete");
+              this.isSessionEnding = true;
+              this.promptSessionEnd();
+            }
+          }, 90000); // 90 seconds from now
+
+          return;
+        }
+        if (__DEV__)
+          console.log("[RealtimeVoice] Session ending soon - notifying AI");
+        this.promptSessionWrapUp();
+      }
+    }, wrapUpTime);
+
+    // End session after full duration
+    this.sessionTimer = setTimeout(() => {
+      if (this.isConnected && !this.isSessionEnding) {
+        if (__DEV__) console.log("[RealtimeVoice] Session time complete");
+        this.isSessionEnding = true;
+        this.promptSessionEnd();
+      }
+    }, SESSION_DURATION_MS);
+  }
+
+  /**
+   * Prompt AI to start wrapping up the session
+   */
+  private promptSessionWrapUp() {
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text: "[SYSTEM: The session will end in 30 seconds. Please gently let the user know you are wrapping up while continuing to be supportive.]",
+          },
+        ],
+      },
+    });
+  }
+
+  /**
+   * Prompt AI to end the session with a closing message
+   * Skips prompt if AI is already saying goodbye
+   */
+  private promptSessionEnd() {
+    // If AI is already closing, just wait for it to finish and complete
+    if (this.aiIsAlreadyClosing) {
+      if (__DEV__)
+        console.log(
+          "[RealtimeVoice] AI already closing - skipping extra prompt, completing after current audio",
+        );
+      // Wait for current audio to finish then complete
+      setTimeout(() => {
+        if (this.isConnected) {
+          this.completeSession();
+        }
+      }, 3000);
+      return;
+    }
+
+    if (__DEV__)
+      console.log("[RealtimeVoice] Prompting AI for closing message");
+
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text: "[SYSTEM: wrap up] Say a brief, warm closing message NOW. Thank them for being here, remind them you're always here when they need you, and wish them well. Keep it to 2-3 sentences. This is your final message.",
+          },
+        ],
+      },
+    });
+
+    this.sendEvent({
+      type: "response.create",
+      response: { modalities: ["text", "audio"] },
+    });
+
+    // Fallback: if AI doesn't respond within 15 seconds, force complete
+    setTimeout(() => {
+      if (this.isConnected && this.isSessionEnding) {
+        if (__DEV__)
+          console.log(
+            "[RealtimeVoice] Fallback timeout - forcing session complete",
+          );
+        this.completeSession();
+      }
+    }, 15000);
+  }
+
+  /**
+   * Prompt AI to greet the user
+   */
+  private promptAIGreeting() {
+    // Create a system message to prompt the greeting
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text: "The user just opened the app and needs support. Give a brief, warm greeting (1 sentence) and ask what's going on. Example: \"Hey, I'm here with you. What's going on?\" Keep it SHORT - max 10 words. Then STOP and wait for them to speak.",
+          },
+        ],
+      },
+    });
+
+    this.sendEvent({
+      type: "response.create",
+      response: { modalities: ["text", "audio"] },
+    });
+  }
+
+  /**
+   * Start recording audio from microphone
+   * Recording runs continuously and streams to OpenAI for interrupt detection
+   */
+  private async startAudioRecording() {
+    // If already recording, don't restart
+    if (this.isRecording && this.recording) {
+      if (__DEV__) console.log("[RealtimeVoice] Recording already active");
+      return;
+    }
+
+    // Clear any existing interval
+    if (this.audioStreamInterval) {
+      clearInterval(this.audioStreamInterval);
+      this.audioStreamInterval = null;
+    }
+
+    // Stop any existing recording
+    if (this.recording) {
+      try {
+        await this.recording.stopAndUnloadAsync();
+      } catch {
+        // Ignore - recording may already be stopped
+      }
+      this.recording = null;
+    }
+    this.isRecording = false;
+
+    try {
+      // Ensure recording mode is enabled with platform-specific settings
+      const audioConfig: Parameters<typeof Audio.setAudioModeAsync>[0] = {
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+      };
+
+      if (Platform.OS === "android") {
+        audioConfig.shouldDuckAndroid = true;
+        audioConfig.playThroughEarpieceAndroid = false;
+      }
+
+      await Audio.setAudioModeAsync(audioConfig);
+
+      const recordingOptions: Audio.RecordingOptions = {
+        android: {
+          extension: ".wav",
+          outputFormat: Audio.AndroidOutputFormat.DEFAULT,
+          audioEncoder: Audio.AndroidAudioEncoder.DEFAULT,
+          sampleRate: 24000,
+          numberOfChannels: 1,
+          bitRate: 384000,
+        },
+        ios: {
+          extension: ".wav",
+          outputFormat: Audio.IOSOutputFormat.LINEARPCM,
+          audioQuality: Audio.IOSAudioQuality.HIGH,
+          sampleRate: 24000,
+          numberOfChannels: 1,
+          bitRate: 384000,
+          linearPCMBitDepth: 16,
+          linearPCMIsBigEndian: false,
+          linearPCMIsFloat: false,
+        },
+        web: {},
+      };
+
+      const { recording } = await Audio.Recording.createAsync(recordingOptions);
+      this.recording = recording;
+      this.isRecording = true;
+      this.lastFileSize = 0;
+
+      if (__DEV__) console.log("[RealtimeVoice] Recording started");
+
+      // Stream audio every 50ms for lower latency
+      this.audioStreamInterval = setInterval(() => {
+        this.streamAudioToOpenAI();
+      }, 50);
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Recording error:", error);
+      this.isRecording = false;
+      this.recording = null;
+    }
+  }
+
+  /**
+   * Calculate RMS (root mean square) volume level of PCM16 audio
+   * Used to detect if audio is loud enough to be real speech vs quiet echo
+   */
+  private calculateRMS(data: string): number {
+    let sumSquares = 0;
+    const samples = data.length / 2;
+
+    if (samples === 0) return 0;
+
+    for (let i = 0; i < samples; i++) {
+      let sample = data.charCodeAt(i * 2) | (data.charCodeAt(i * 2 + 1) << 8);
+      if (sample >= 0x8000) sample -= 0x10000; // Convert to signed
+      sumSquares += sample * sample;
+    }
+
+    return Math.sqrt(sumSquares / samples);
+  }
+
+  /**
+   * Stream recorded audio to OpenAI
+   */
+  private async streamAudioToOpenAI() {
+    if (!this.recording || !this.isConnected || !this.ws) return;
+
+    try {
+      const uri = this.recording.getURI();
+      if (!uri) return;
+
+      const fileInfo = await FileSystem.getInfoAsync(uri);
+      if (!fileInfo.exists || fileInfo.size === this.lastFileSize) return;
+
+      // Read file as base64
+      const base64Data = await FileSystem.readAsStringAsync(uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      // Decode to binary
+      const binaryStr = global.atob(base64Data);
+      const fileSize = binaryStr.length;
+
+      // Skip if file is too small
+      if (fileSize < 100) return;
+
+      // Parse WAV header on first read
+      if (this.lastFileSize === 0) {
+        // Find fmt chunk and parse sample rate
+        for (let i = 12; i < Math.min(fileSize - 8, 100); i++) {
+          if (binaryStr.substring(i, i + 4) === "fmt ") {
+            const fmtData = i + 8;
+            this.actualSampleRate =
+              binaryStr.charCodeAt(fmtData + 4) |
+              (binaryStr.charCodeAt(fmtData + 5) << 8) |
+              (binaryStr.charCodeAt(fmtData + 6) << 16) |
+              (binaryStr.charCodeAt(fmtData + 7) << 24);
+            if (__DEV__)
+              console.log(
+                `[RealtimeVoice] Recording sample rate: ${this.actualSampleRate}Hz`,
+              );
+            break;
+          }
+        }
+
+        // Find data chunk
+        for (let i = 12; i < Math.min(fileSize - 4, 200); i++) {
+          if (binaryStr.substring(i, i + 4) === "data") {
+            this.wavDataStart = i + 8;
+            break;
+          }
+        }
+      }
+
+      // Calculate positions
+      const startPos =
+        this.lastFileSize > this.wavDataStart
+          ? this.lastFileSize
+          : this.wavDataStart;
+
+      if (fileSize > startPos + 480) {
+        // Extract new audio
+        let audioData = binaryStr.substring(startPos, fileSize);
+
+        // Ensure even bytes
+        audioData = audioData.substring(
+          0,
+          audioData.length - (audioData.length % 2),
+        );
+
+        if (audioData.length > 0) {
+          // Resample if needed
+          if (this.actualSampleRate !== 24000 && this.actualSampleRate > 0) {
+            audioData = this.resamplePCM16(
+              audioData,
+              this.actualSampleRate,
+              24000,
+            );
+          }
+
+          // ECHO GATE: During AI playback, only stream loud audio (real user speech)
+          // Echo from earpiece is quiet (~500-1500 RMS), real speech is loud (~2000-8000+ RMS)
+          if (this.isPlayingAudio) {
+            const rms = this.calculateRMS(audioData);
+            // Only stream if audio is loud enough to be real speech interrupting
+            // Threshold of 2500 filters out earpiece echo while allowing real voice
+            if (rms < 2500) {
+              this.lastFileSize = fileSize; // Still update position
+              return; // Skip sending quiet audio (likely echo)
+            }
+            if (__DEV__)
+              console.log(
+                `[RealtimeVoice] Loud audio during playback (RMS: ${Math.round(rms)}) - user interrupting`,
+              );
+          }
+
+          const audioBase64 = global.btoa(audioData);
+
+          this.sendEvent({
+            type: "input_audio_buffer.append",
+            audio: audioBase64,
+          });
+
+          this.lastFileSize = fileSize;
+        }
+      }
+    } catch {
+      // Silently ignore streaming errors
+    }
+  }
+
+  /**
+   * Resample PCM16 audio using linear interpolation
+   */
+  private resamplePCM16(
+    data: string,
+    fromRate: number,
+    toRate: number,
+  ): string {
+    const ratio = fromRate / toRate;
+    const srcSamples = data.length / 2;
+    const dstSamples = Math.floor(srcSamples / ratio);
+
+    // Read source samples
+    const src: number[] = [];
+    for (let i = 0; i < srcSamples; i++) {
+      let val = data.charCodeAt(i * 2) | (data.charCodeAt(i * 2 + 1) << 8);
+      if (val >= 0x8000) val -= 0x10000; // Convert to signed
+      src.push(val);
+    }
+
+    // Resample with linear interpolation
+    let result = "";
+    for (let i = 0; i < dstSamples; i++) {
+      const srcIdx = i * ratio;
+      const idx0 = Math.floor(srcIdx);
+      const idx1 = Math.min(idx0 + 1, srcSamples - 1);
+      const frac = srcIdx - idx0;
+
+      let sample = Math.round(src[idx0] * (1 - frac) + src[idx1] * frac);
+      sample = Math.max(-32768, Math.min(32767, sample));
+
+      // Convert to unsigned and write little-endian
+      if (sample < 0) sample += 0x10000;
+      result += String.fromCharCode(sample & 0xff);
+      result += String.fromCharCode((sample >> 8) & 0xff);
+    }
+
+    return result;
+  }
+
+  /**
+   * Play AI audio response using expo-av
+   * Recording stays active for interrupt detection
+   * Audio plays through earpiece on iOS - use headphones for louder volume
+   */
+  private async playAudioResponse() {
+    // Don't play if disconnected or no audio chunks
+    if (!this.isConnected || this.audioChunks.length === 0) {
+      this.audioChunks = [];
+      this.onSpeakingChange?.(false);
+      return;
+    }
+
+    this.isPlayingAudio = true;
+
+    try {
+      // Combine all audio chunks
+      const combinedAudio = this.audioChunks.join("");
+      this.audioChunks = [];
+
+      // Create WAV file with proper header
+      const wavBase64 = this.createWavFile(combinedAudio);
+
+      // Write to temp file
+      const tempFile = `${FileSystem.cacheDirectory}samsara_${Date.now()}.wav`;
+      await FileSystem.writeAsStringAsync(tempFile, wavBase64, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+
+      // DON'T change audio mode - recording stays active for interrupts
+      // Audio will play through earpiece (use headphones for volume)
+
+      // Create and play sound at max volume
+      const { sound } = await Audio.Sound.createAsync(
+        { uri: tempFile },
+        { shouldPlay: true, volume: 1.0, isMuted: false },
+      );
+
+      // Check if we disconnected during sound creation
+      if (!this.isConnected) {
+        await sound.stopAsync();
+        await sound.unloadAsync();
+        await FileSystem.deleteAsync(tempFile, { idempotent: true });
+        this.isPlayingAudio = false;
+        this.onSpeakingChange?.(false);
+        return;
+      }
+
+      this.currentSound = sound;
+      this.currentTempFile = tempFile;
+
+      // Wait for playback to complete
+      sound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          if (__DEV__) console.log("[RealtimeVoice] AI audio finished");
+          this.cleanupPlayback(tempFile);
+        }
+      });
+
+      if (__DEV__) console.log("[RealtimeVoice] Playing AI audio...");
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Playback error:", error);
+      this.isPlayingAudio = false;
+      this.onSpeakingChange?.(false);
+    }
+  }
+
+  /**
+   * Clean up after playback - recording stays active
+   */
+  private async cleanupPlayback(tempFile: string) {
+    try {
+      if (this.currentSound) {
+        await this.currentSound.unloadAsync();
+        this.currentSound = null;
+      }
+      this.currentTempFile = null;
+      await FileSystem.deleteAsync(tempFile, { idempotent: true });
+    } catch {
+      // Ignore cleanup errors
+    }
+
+    this.isPlayingAudio = false;
+    this.onSpeakingChange?.(false);
+  }
+
+  /**
+   * Create WAV file from PCM16 base64 data
+   */
+  private createWavFile(pcmBase64: string): string {
+    const binaryStr = global.atob(pcmBase64);
+    const dataLength = binaryStr.length;
+    const sampleRate = 24000;
+    const numChannels = 1;
+    const bitsPerSample = 16;
+    const byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+    const blockAlign = numChannels * (bitsPerSample / 8);
+
+    // Create 44-byte WAV header
+    const header = new Uint8Array(44);
+
+    // Helper functions
+    const writeStr = (offset: number, str: string) => {
+      for (let i = 0; i < str.length; i++) {
+        header[offset + i] = str.charCodeAt(i);
+      }
+    };
+    const write32 = (offset: number, value: number) => {
+      header[offset] = value & 0xff;
+      header[offset + 1] = (value >> 8) & 0xff;
+      header[offset + 2] = (value >> 16) & 0xff;
+      header[offset + 3] = (value >> 24) & 0xff;
+    };
+    const write16 = (offset: number, value: number) => {
+      header[offset] = value & 0xff;
+      header[offset + 1] = (value >> 8) & 0xff;
+    };
+
+    // RIFF header
+    writeStr(0, "RIFF");
+    write32(4, 36 + dataLength);
+    writeStr(8, "WAVE");
+
+    // fmt chunk
+    writeStr(12, "fmt ");
+    write32(16, 16); // Chunk size
+    write16(20, 1); // Audio format (PCM)
+    write16(22, numChannels);
+    write32(24, sampleRate);
+    write32(28, byteRate);
+    write16(32, blockAlign);
+    write16(34, bitsPerSample);
+
+    // data chunk
+    writeStr(36, "data");
+    write32(40, dataLength);
+
+    // Combine header and data
+    let headerStr = "";
+    for (let i = 0; i < 44; i++) {
+      headerStr += String.fromCharCode(header[i]);
+    }
+
+    return global.btoa(headerStr + binaryStr);
+  }
+
+  /**
+   * Interrupt AI when user starts speaking
+   */
+  private async interruptAI() {
+    if (__DEV__)
+      console.log(
+        "[RealtimeVoice] User interrupt detected - stopping AI playback",
+      );
+
+    // Stop current audio playback immediately
+    if (this.currentSound) {
+      try {
+        await this.currentSound.stopAsync();
+        await this.currentSound.unloadAsync();
+      } catch {
+        // Ignore
+      }
+      this.currentSound = null;
+    }
+
+    // Clean up temp file
+    if (this.currentTempFile) {
+      try {
+        await FileSystem.deleteAsync(this.currentTempFile, {
+          idempotent: true,
+        });
+      } catch {
+        // Ignore
+      }
+      this.currentTempFile = null;
+    }
+
+    // Clear pending audio chunks
+    this.audioChunks = [];
+    this.isPlayingAudio = false;
+    this.onSpeakingChange?.(false);
+
+    // Recording should still be active - it was never stopped
+  }
+
+  /**
+   * Add transcription entry
+   */
+  private addTranscription(role: "user" | "model", text: string) {
+    const entry: TranscriptionEntry = {
+      role,
+      text,
+      timestamp: Date.now(),
+    };
+    this.transcriptions.push(entry);
+    this.onTranscriptionUpdate?.([...this.transcriptions]);
+  }
+
+  /**
+   * Check if AI response contains emergency service recommendations
+   * Uses high threshold - must match specific crisis referral phrases
+   */
+  private checkForEmergencyContent(transcript: string) {
+    const lowerTranscript = transcript.toLowerCase();
+
+    // Check for any emergency phrases
+    const hasEmergencyPhrase = SamsaraRealtimeService.EMERGENCY_PHRASES.some(
+      (phrase) => lowerTranscript.includes(phrase),
+    );
+
+    if (hasEmergencyPhrase) {
+      if (__DEV__)
+        console.log(
+          "[RealtimeVoice] Emergency content detected - ending session",
+        );
+
+      // Let the current audio finish playing, then exit
+      setTimeout(async () => {
+        const callback = this.onEmergencyDetected;
+        await this.disconnect();
+        callback?.();
+      }, 3000); // Wait 3 seconds for AI to finish speaking
+    }
+  }
+
+  /**
+   * Check if AI has reached the cognitive restructuring phase
+   */
+  private checkForCognitivePhase(transcript: string) {
+    if (this.hasReachedCognitivePhase) return;
+
+    const lowerTranscript = transcript.toLowerCase();
+
+    const hasCognitiveIndicator =
+      SamsaraRealtimeService.COGNITIVE_PHASE_INDICATORS.some((phrase) =>
+        lowerTranscript.includes(phrase),
+      );
+
+    if (hasCognitiveIndicator) {
+      if (__DEV__)
+        console.log("[RealtimeVoice] Reached cognitive restructuring phase");
+      this.hasReachedCognitivePhase = true;
+      this.cognitivePhaseStartTime = Date.now();
+    }
+  }
+
+  /**
+   * Check if AI is already saying a closing/goodbye message
+   */
+  private checkForClosingPhrase(transcript: string) {
+    const lowerTranscript = transcript.toLowerCase();
+
+    const hasClosingPhrase = SamsaraRealtimeService.CLOSING_INDICATORS.some(
+      (phrase) => lowerTranscript.includes(phrase),
+    );
+
+    if (hasClosingPhrase) {
+      if (__DEV__)
+        console.log(
+          "[RealtimeVoice] AI is already closing - will skip extra prompt",
+        );
+      this.aiIsAlreadyClosing = true;
+    }
+  }
+
+  /**
+   * Send event to OpenAI
+   */
+  sendEvent(event: object) {
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.ws.send(JSON.stringify(event));
+    }
+  }
+
+  /**
+   * Complete the session and trigger aftercare
+   * Ensures all audio has finished playing before transitioning
+   */
+  private async completeSession() {
+    // Prevent duplicate calls
+    if (this.isSessionCompleting) {
+      if (__DEV__)
+        console.log("[RealtimeVoice] Session already completing - skipping");
+      return;
+    }
+    this.isSessionCompleting = true;
+
+    if (__DEV__)
+      console.log(
+        "[RealtimeVoice] Session complete - transitioning to aftercare",
+      );
+
+    // Wait for any playing audio to finish (check every 200ms, max 10 seconds)
+    let waitTime = 0;
+    const maxWait = 10000;
+    while (this.isPlayingAudio && waitTime < maxWait) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      waitTime += 200;
+    }
+
+    // Extra buffer to ensure audio has fully finished
+    await new Promise((resolve) => setTimeout(resolve, 500));
+
+    // Stop any remaining audio playback
+    if (this.currentSound) {
+      try {
+        await this.currentSound.stopAsync();
+        await this.currentSound.unloadAsync();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.currentSound = null;
+    }
+
+    // Clean up temp file
+    if (this.currentTempFile) {
+      try {
+        const FileSystem = await import("expo-file-system/legacy");
+        await FileSystem.deleteAsync(this.currentTempFile, {
+          idempotent: true,
+        });
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.currentTempFile = null;
+    }
+
+    this.isPlayingAudio = false;
+    this.onSpeakingChange?.(false);
+
+    if (__DEV__) console.log("[RealtimeVoice] Audio stopped - disconnecting");
+
+    const callback = this.onSessionComplete;
+    await this.disconnect();
+
+    // Trigger aftercare flow
+    callback?.();
+  }
+
+  /**
+   * Clean up all resources
+   */
+  private async cleanup() {
+    // Clear timers
+    if (this.sessionTimer) {
+      clearTimeout(this.sessionTimer);
+      this.sessionTimer = null;
+    }
+
+    if (this.wrapUpTimer) {
+      clearTimeout(this.wrapUpTimer);
+      this.wrapUpTimer = null;
+    }
+
+    if (this.audioStreamInterval) {
+      clearInterval(this.audioStreamInterval);
+      this.audioStreamInterval = null;
+    }
+
+    // Stop recording
+    if (this.recording) {
+      try {
+        await this.recording.stopAndUnloadAsync();
+      } catch {
+        // Ignore
+      }
+      this.recording = null;
+    }
+
+    // Clear pending audio chunks
+    this.audioChunks = [];
+
+    // Stop playback
+    if (this.currentSound) {
+      try {
+        await this.currentSound.stopAsync();
+        await this.currentSound.unloadAsync();
+      } catch {
+        // Ignore
+      }
+      this.currentSound = null;
+    }
+
+    // Clean up temp file
+    if (this.currentTempFile) {
+      try {
+        await FileSystem.deleteAsync(this.currentTempFile, {
+          idempotent: true,
+        });
+      } catch {
+        // Ignore
+      }
+      this.currentTempFile = null;
+    }
+
+    this.isRecording = false;
+    this.isPlayingAudio = false;
+    this.isConnected = false;
+    this.sessionReady = false;
+    this.lastFileSize = 0;
+    this.hasReachedCognitivePhase = false;
+    this.cognitivePhaseStartTime = 0;
+    this.hasExtendedSession = false;
+    this.isSessionCompleting = false;
+    this.aiIsAlreadyClosing = false;
+
+    this.onStatusChange?.(SessionStatus.IDLE);
+    this.onSpeakingChange?.(false);
+  }
+
+  /**
+   * Disconnect and end session
+   */
+  async disconnect(): Promise<void> {
+    if (__DEV__) console.log("[RealtimeVoice] Disconnecting...");
+
+    await this.cleanup();
+
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  /**
+   * End session early (user-initiated)
+   */
+  async endSession() {
+    this.isSessionEnding = true;
+    this.promptSessionEnd();
+  }
+
+  /**
+   * Get session transcriptions
+   */
+  getTranscriptions(): TranscriptionEntry[] {
+    return [...this.transcriptions];
+  }
+
+  /**
+   * Get remaining session time in seconds
+   */
+  getRemainingTime(): number {
+    if (!this.sessionStartTime) return SESSION_DURATION_MS / 1000;
+    const elapsed = Date.now() - this.sessionStartTime;
+    return Math.max(0, Math.ceil((SESSION_DURATION_MS - elapsed) / 1000));
+  }
+
+  /**
+   * Check if connected
+   */
+  isSessionConnected(): boolean {
+    return this.isConnected;
+  }
+
+  /**
+   * Voice is always available
+   */
+  isVoiceAvailable(): boolean {
+    return true;
+  }
+}
+
+export const samsaraRealtimeService = new SamsaraRealtimeService();
+export default samsaraRealtimeService;

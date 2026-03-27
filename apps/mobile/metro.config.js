@@ -1,26 +1,52 @@
-const { getDefaultConfig } = require('expo/metro-config');
-const path = require('path');
+const { getDefaultConfig } = require("expo/metro-config");
+const path = require("path");
 
-const config = getDefaultConfig(__dirname);
+const projectRoot = __dirname;
+const monorepoRoot = path.resolve(projectRoot, "../..");
+
+const config = getDefaultConfig(projectRoot);
+
+// Watch all files in the monorepo
+config.watchFolders = [monorepoRoot];
+
+// Resolve modules from monorepo root node_modules
+config.resolver.nodeModulesPaths = [
+  path.resolve(projectRoot, "node_modules"),
+  path.resolve(monorepoRoot, "node_modules"),
+];
 
 // Add .mjs to source extensions so Metro can resolve @google/genai/web
-config.resolver.sourceExts.push('mjs');
+config.resolver.sourceExts.push("mjs");
+
+// Force critical modules to resolve from consistent locations
+// react-native-worklets is hoisted to monorepo root by pnpm
+config.resolver.extraNodeModules = {
+  "react-native-reanimated": path.resolve(
+    projectRoot,
+    "node_modules/react-native-reanimated",
+  ),
+  "react-native-worklets": path.resolve(
+    monorepoRoot,
+    "node_modules/react-native-worklets",
+  ),
+  "react-native": path.resolve(projectRoot, "node_modules/react-native"),
+  react: path.resolve(projectRoot, "node_modules/react"),
+};
 
 // Fix resolution for @google/genai/web package
-// The web package.json points to ../dist/web/index.mjs which Metro can't resolve
 config.resolver.resolveRequest = (context, realModuleName, platform) => {
   // Handle @google/genai/web import
-  if (realModuleName === '@google/genai/web') {
+  if (realModuleName === "@google/genai/web") {
     const webIndexPath = path.resolve(
       __dirname,
-      'node_modules/@google/genai/dist/web/index.mjs'
+      "node_modules/@google/genai/dist/web/index.mjs",
     );
     return {
-      type: 'sourceFile',
+      type: "sourceFile",
       filePath: webIndexPath,
     };
   }
-  
+
   // Use default resolution for everything else
   return context.resolveRequest(context, realModuleName, platform);
 };

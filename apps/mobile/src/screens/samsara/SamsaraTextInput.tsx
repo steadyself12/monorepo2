@@ -1,41 +1,94 @@
 /**
  * Samsara Text Input Screen
  *
- * Text input screen with orb and Gemini AI text-to-text integration
- * Based on Figma design: node 30-1219
+ * Text input screen with blurred orb background and AI chat
+ * Based on Figma design
  */
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect } from "react";
 import {
   TextInput,
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
-  Keyboard,
   Pressable,
   StatusBar,
   View,
   ScrollView,
-  ActivityIndicator,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+  StyleSheet,
+} from "react-native";
+import Animated, {
+  useSharedValue,
+  useAnimatedStyle,
+  withRepeat,
+  withSequence,
+  withTiming,
+  Easing,
+} from "react-native-reanimated";
+import { SafeAreaView } from "react-native-safe-area-context";
+import { BlurView } from "expo-blur";
 import {
   Row,
   Flex,
   Center,
   Typography,
   HomeIndicator,
-  SamsaraOrb,
+  BlurredOrb,
+  Logo,
   colors,
-  radius,
   spacing,
+  radius,
   XMarkIcon,
-  LifebuoyIcon,
   PaperAirplaneIcon,
-  Box,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { Button } from '../../components/Button';
-import { useSamsaraText, SamsaraMessage } from '../../services/samsara';
+  scaleVertical,
+  screen,
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { useSamsaraText, SamsaraMessage } from "../../services/samsara";
+
+// Delay before auto-transitioning to aftercare (let user read final message)
+const AUTO_TRANSITION_DELAY_MS = 3000;
+
+// ============================================
+// PULSATING LOGO COMPONENT
+// ============================================
+const PulsatingLogo: React.FC<{ size?: "sm" | "md" | "lg" }> = ({
+  size = "sm",
+}) => {
+  const scale = useSharedValue(1);
+  const opacity = useSharedValue(0.7);
+
+  useEffect(() => {
+    // Pulsating scale animation
+    scale.value = withRepeat(
+      withSequence(
+        withTiming(1.15, { duration: 600, easing: Easing.inOut(Easing.ease) }),
+        withTiming(1, { duration: 600, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+    // Pulsating opacity animation
+    opacity.value = withRepeat(
+      withSequence(
+        withTiming(1, { duration: 600, easing: Easing.inOut(Easing.ease) }),
+        withTiming(0.7, { duration: 600, easing: Easing.inOut(Easing.ease) }),
+      ),
+      -1,
+      false,
+    );
+  }, []);
+
+  const animatedStyle = useAnimatedStyle(() => ({
+    transform: [{ scale: scale.value }],
+    opacity: opacity.value,
+  }));
+
+  return (
+    <Animated.View style={animatedStyle}>
+      <Logo size={size} />
+    </Animated.View>
+  );
+};
 
 // ============================================
 // TYPES
@@ -45,46 +98,54 @@ export interface SamsaraTextInputProps {
   onClose?: () => void;
   /** Called when help button is pressed */
   onHelp?: () => void;
-  /** Called when "I can't type now" is pressed */
-  onCantType?: () => void;
-  /** Called when user taps to proceed to feelings screen */
+  /** Called when session ends to proceed to feelings screen */
   onMessageTap?: () => void;
   /** Called when message is sent (for tracking) */
   onSendMessage?: (message: string) => void;
 }
 
 // ============================================
-// MESSAGE BUBBLE COMPONENT
+// MESSAGE BUBBLE COMPONENT (Clear Glass Effect)
 // ============================================
 const MessageBubble: React.FC<{ message: SamsaraMessage }> = ({ message }) => {
-  const isUser = message.role === 'user';
+  const isUser = message.role === "user";
 
   return (
-    <Flex align={isUser ? 'flex-end' : 'flex-start'} mb="md">
-      <Box
-        bg={isUser ? 'rgba(246, 243, 240, 0.8)' : 'rgba(163, 141, 242, 0.2)'}
-        borderRadius={radius.card}
-        px="lg"
-        py="md"
-        style={{
-          maxWidth: '85%',
-          borderTopRightRadius: isUser ? 4 : radius.card,
-          borderTopLeftRadius: isUser ? radius.card : 4,
-        }}
+    <View
+      style={[
+        styles.messageBubbleContainer,
+        isUser ? styles.userAlign : styles.samsaraAlign,
+      ]}
+    >
+      <View
+        style={[
+          styles.messageBubble,
+          isUser ? styles.userBubble : styles.samsaraBubble,
+        ]}
       >
-        <Typography
-          variant="body-default"
-          style={{
-            color: isUser ? colors.product.black : colors.product.white,
-            fontFamily: 'Rubik-Regular',
-            fontSize: 16,
-            lineHeight: 22,
-          }}
-        >
-          {message.content}
-        </Typography>
-      </Box>
-    </Flex>
+        {/* Clear glass blur background */}
+        <BlurView intensity={20} tint="dark" style={StyleSheet.absoluteFill} />
+        {/* Glass overlay for tint */}
+        <View
+          style={[
+            styles.glassOverlay,
+            isUser ? styles.userGlassOverlay : styles.samsaraGlassOverlay,
+          ]}
+        />
+        {/* Content */}
+        <View style={styles.messageContent}>
+          <Typography
+            variant="body-default"
+            style={[
+              styles.messageText,
+              isUser ? styles.userText : styles.samsaraText,
+            ]}
+          >
+            {message.content}
+          </Typography>
+        </View>
+      </View>
+    </View>
   );
 };
 
@@ -94,32 +155,41 @@ const MessageBubble: React.FC<{ message: SamsaraMessage }> = ({ message }) => {
 export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
   onClose,
   onHelp,
-  onCantType,
   onMessageTap,
   onSendMessage,
 }) => {
-  const [message, setMessage] = useState('');
-  const [isKeyboardVisible, setIsKeyboardVisible] = useState(false);
-  const [inputHeight, setInputHeight] = useState(48);
+  const [message, setMessage] = useState("");
   const inputRef = useRef<TextInput>(null);
   const scrollViewRef = useRef<ScrollView>(null);
+  const hasStartedRef = useRef(false);
 
-  const { state, sendMessage, resetConversation } = useSamsaraText();
+  const {
+    state,
+    startSession,
+    sendMessage,
+    resetConversation,
+    isSessionComplete,
+  } = useSamsaraText();
   const { messages, isTyping } = state;
 
+  // Auto-transition to aftercare when session completes
   useEffect(() => {
-    const showSubscription = Keyboard.addListener('keyboardDidShow', () => {
-      setIsKeyboardVisible(true);
-    });
-    const hideSubscription = Keyboard.addListener('keyboardDidHide', () => {
-      setIsKeyboardVisible(false);
-    });
+    if (isSessionComplete && onMessageTap) {
+      // Give user time to read the final message before transitioning
+      const timeoutId = setTimeout(() => {
+        onMessageTap();
+      }, AUTO_TRANSITION_DELAY_MS);
+      return () => clearTimeout(timeoutId);
+    }
+  }, [isSessionComplete, onMessageTap]);
 
-    return () => {
-      showSubscription.remove();
-      hideSubscription.remove();
-    };
-  }, []);
+  // Start session on mount
+  useEffect(() => {
+    if (!hasStartedRef.current) {
+      hasStartedRef.current = true;
+      startSession();
+    }
+  }, [startSession]);
 
   // Scroll to bottom when new messages arrive
   useEffect(() => {
@@ -137,15 +207,10 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
   const handleSend = async () => {
     if (message.trim()) {
       const messageText = message.trim();
-      setMessage('');
-      setInputHeight(48);
+      setMessage("");
       onSendMessage?.(messageText);
       await sendMessage(messageText);
     }
-  };
-
-  const handleContinue = () => {
-    onMessageTap?.();
   };
 
   const handleClose = () => {
@@ -155,38 +220,27 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
 
   const canSend = message.trim().length > 0 && !isTyping;
 
-  // Calculate dynamic input height (min 48, max 120)
-  const handleContentSizeChange = (event: { nativeEvent: { contentSize: { height: number } } }) => {
-    const newHeight = Math.min(Math.max(48, event.nativeEvent.contentSize.height + 16), 120);
-    setInputHeight(newHeight);
-  };
-
-  const hasMessages = messages.length > 0;
-
   return (
     <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.product.black }}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={0}
+      style={styles.container}
+      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
     >
-      <StatusBar barStyle="light-content" backgroundColor={colors.product.black} />
-
-      {/* Background */}
-      <View
-        style={{
-          position: 'absolute',
-          top: 0,
-          left: 0,
-          right: 0,
-          bottom: 0,
-          zIndex: 0,
-          backgroundColor: colors.product.black,
-        }}
+      <StatusBar
+        barStyle="light-content"
+        backgroundColor={colors.product.black}
       />
 
-      {/* Header */}
-      <SafeAreaView style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 10 }}>
-        <Row justify="space-between" align="center" px="default" pt="default">
+      {/* Blurred Orb Background - centered */}
+      <View
+        style={[styles.orbContainer, { top: scaleVertical(-100, 0.7, 1.3) }]}
+      >
+        <BlurredOrb size={screen.width * 1.2} opacity={0.6} />
+      </View>
+
+      {/* Header - Close button only (sticky) */}
+      <SafeAreaView style={styles.header}>
+        <Row justify="flex-end" align="center" px="default" pt="xs">
           <IconButton
             icon={<XMarkIcon />}
             variant="ghost"
@@ -194,236 +248,240 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
             onPress={handleClose}
             accessibilityLabel="Close"
           />
-          <IconButton
-            icon={<LifebuoyIcon color={colors.text.tertiary} />}
-            variant="ghost"
-            size="medium"
-            onPress={onHelp}
-            accessibilityLabel="Help"
-          />
         </Row>
-
-        {/* Title */}
-        <Center pt="default">
-          <Typography variant="body-lg-semibold" style={{ color: 'rgba(246, 243, 240, 0.87)' }}>
-            Samsara
-          </Typography>
-        </Center>
       </SafeAreaView>
 
-      {hasMessages ? (
-        // Conversation View
-        <Flex flex={1} style={{ zIndex: 1 }}>
-          <ScrollView
-            ref={scrollViewRef}
-            contentContainerStyle={{
-              flexGrow: 1,
-              paddingTop: 120,
-              paddingHorizontal: spacing.default,
-              paddingBottom: spacing.default,
-            }}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-          >
-            {/* Messages */}
-            {messages.map((msg) => (
-              <MessageBubble key={msg.id} message={msg} />
-            ))}
-
-            {/* Typing indicator */}
-            {isTyping && (
-              <Flex align="flex-start" mb="md">
-                <Box
-                  bg="rgba(163, 141, 242, 0.2)"
-                  borderRadius={radius.card}
-                  px="lg"
-                  py="md"
-                  style={{
-                    borderTopLeftRadius: 4,
-                  }}
-                >
-                  <Flex direction="row" align="center" gap="sm">
-                    <ActivityIndicator size="small" color={colors.accent.purple} />
-                    <Typography
-                      variant="body-small"
-                      style={{
-                        color: colors.accent.purple,
-                        fontStyle: 'italic',
-                      }}
-                    >
-                      Samsara is thinking...
-                    </Typography>
-                  </Flex>
-                </Box>
-              </Flex>
-            )}
-
-            {/* Continue button - shows after conversation has started */}
-            {messages.length >= 2 && !isTyping && onMessageTap && (
-              <Flex align="center" mt="lg" mb="md">
-                <Button
-                  label="Continue"
-                  variant="filled"
-                  onPress={handleContinue}
-                />
-              </Flex>
-            )}
-          </ScrollView>
-
-          {/* Input Field - Always visible in conversation mode */}
-          <Flex px="default" pb="sm" pt="sm" style={{ zIndex: 1 }}>
-            <Pressable
-              style={{
-                flexDirection: 'row',
-                alignItems: 'flex-end',
-                justifyContent: 'space-between',
-                backgroundColor: 'rgba(246, 243, 240, 0.6)',
-                borderRadius: 28,
-                paddingLeft: 24,
-                paddingRight: 8,
-                paddingVertical: 8,
-                width: '100%',
-                maxHeight: 136,
-                minHeight: inputHeight,
-              }}
-              onPress={handleInputPress}
-            >
-              <TextInput
-                ref={inputRef}
-                style={{
-                  flex: 1,
-                  fontFamily: 'Rubik-Regular',
-                  fontSize: 18,
-                  lineHeight: 25.2,
-                  color: colors.neutralDark[100],
-                  paddingVertical: 8,
-                  minHeight: inputHeight - 16,
-                }}
-                placeholder="Type your message..."
-                placeholderTextColor={colors.neutralDark[300]}
-                value={message}
-                onChangeText={setMessage}
-                onSubmitEditing={handleSend}
-                blurOnSubmit={false}
-                multiline={true}
-                textAlignVertical="center"
-                onContentSizeChange={handleContentSizeChange}
-                editable={!isTyping}
-              />
-              <TouchableOpacity
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 999,
-                  backgroundColor: colors.product.white,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  opacity: canSend ? 1 : 0.4,
-                }}
-                onPress={handleSend}
-                disabled={!canSend}
-                activeOpacity={0.8}
-              >
-                {isTyping ? (
-                  <ActivityIndicator size="small" color={colors.product.black} />
-                ) : (
-                  <PaperAirplaneIcon size={24} color={colors.product.black} />
-                )}
-              </TouchableOpacity>
-            </Pressable>
-          </Flex>
-
-          {/* Home Indicator */}
-          {!isKeyboardVisible && <HomeIndicator />}
-        </Flex>
-      ) : (
-        // Initial Input View (with Orb)
-        <>
-          {/* Orb Container - shrinks when keyboard shows */}
-          <Center
-            flex={isKeyboardVisible ? 0.5 : 1}
-            px="default"
-            pt={isKeyboardVisible ? 80 : 115}
-            style={{ zIndex: 1 }}
-          >
-            <SamsaraOrb variant="static" size="lg" />
+      {/* Conversation View */}
+      <Flex flex={1} style={styles.conversationContainer}>
+        <ScrollView
+          ref={scrollViewRef}
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Title - Samsara (scrolls with content) */}
+          <Center style={styles.titleContainer}>
+            <Typography variant="body-lg-semibold" style={styles.title}>
+              Samsara
+            </Typography>
           </Center>
 
-          {/* CTAs */}
-          <Flex align="center" px="default" pt="default" pb="sm" gap="sm" style={{ zIndex: 1 }}>
-            {/* Input Field */}
-            <Pressable
-              style={{
-                flexDirection: 'row',
-                alignItems: 'flex-end',
-                justifyContent: 'space-between',
-                backgroundColor: 'rgba(246, 243, 240, 0.6)',
-                borderRadius: 28,
-                paddingLeft: 24,
-                paddingRight: 8,
-                paddingVertical: 8,
-                width: '100%',
-                maxHeight: 136,
-                minHeight: inputHeight,
-              }}
-              onPress={handleInputPress}
-            >
-              <TextInput
-                ref={inputRef}
-                style={{
-                  flex: 1,
-                  fontFamily: 'Rubik-Regular',
-                  fontSize: 18,
-                  lineHeight: 25.2,
-                  color: colors.neutralDark[100],
-                  paddingVertical: 8,
-                  minHeight: inputHeight - 16,
-                }}
-                placeholder="Type your message here..."
-                placeholderTextColor={colors.neutralDark[300]}
-                value={message}
-                onChangeText={setMessage}
-                onSubmitEditing={handleSend}
-                blurOnSubmit={false}
-                multiline={true}
-                textAlignVertical="center"
-                onContentSizeChange={handleContentSizeChange}
-              />
-              <TouchableOpacity
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 999,
-                  backgroundColor: colors.product.white,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  opacity: canSend ? 1 : 0.4,
-                }}
-                onPress={handleSend}
-                disabled={!canSend}
-                activeOpacity={0.8}
+          {/* Messages */}
+          {messages.map((msg) => (
+            <MessageBubble key={msg.id} message={msg} />
+          ))}
+
+          {/* Typing indicator */}
+          {isTyping && (
+            <View style={[styles.messageBubbleContainer, styles.samsaraAlign]}>
+              <View
+                style={[
+                  styles.messageBubble,
+                  styles.samsaraBubble,
+                  styles.typingBubble,
+                ]}
               >
-                <PaperAirplaneIcon size={24} color={colors.product.black} />
-              </TouchableOpacity>
-            </Pressable>
+                <BlurView
+                  intensity={25}
+                  tint="dark"
+                  style={StyleSheet.absoluteFill}
+                />
+                <View
+                  style={[styles.glassOverlay, styles.samsaraGlassOverlay]}
+                />
+                <View style={styles.typingContent}>
+                  <PulsatingLogo size="sm" />
+                </View>
+              </View>
+            </View>
+          )}
 
-            {/* Can't Type Button */}
-            {!isKeyboardVisible && (
-              <Button
-                label="I can't type now"
-                variant="ghost"
-                onPress={onCantType}
-                fullWidth
-              />
-            )}
-          </Flex>
+          {/* Session completion indicator - shows briefly before auto-transition */}
+          {isSessionComplete && (
+            <Flex align="center" mt="lg" mb="md">
+              <Typography variant="body-small" style={styles.completionText}>
+                Session complete. Moving to aftercare...
+              </Typography>
+            </Flex>
+          )}
+        </ScrollView>
 
-          {/* Home Indicator */}
-          {!isKeyboardVisible && <HomeIndicator />}
-        </>
-      )}
+        {/* Input Field */}
+        <Pressable style={styles.inputContainer} onPress={handleInputPress}>
+          <TextInput
+            ref={inputRef}
+            style={styles.textInput}
+            placeholder="Type your message here..."
+            placeholderTextColor={colors.text.tertiaryDark}
+            value={message}
+            onChangeText={setMessage}
+            onSubmitEditing={handleSend}
+            blurOnSubmit={false}
+            multiline={true}
+            editable={!isTyping}
+          />
+          <TouchableOpacity
+            style={[styles.sendButton, !canSend && styles.sendButtonDisabled]}
+            onPress={handleSend}
+            disabled={!canSend}
+            activeOpacity={0.8}
+            accessibilityLabel="Send message"
+            accessibilityRole="button"
+          >
+            <PaperAirplaneIcon size={24} color={colors.text.black} />
+          </TouchableOpacity>
+        </Pressable>
+
+        <HomeIndicator />
+      </Flex>
     </KeyboardAvoidingView>
   );
 };
+
+// ============================================
+// STYLES
+// ============================================
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: colors.product.black,
+  },
+  // Blurred orb background - positioned at top (top value set dynamically)
+  orbContainer: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    zIndex: 0,
+    alignItems: "center",
+  },
+  header: {
+    position: "absolute",
+    top: 0,
+    left: 0,
+    right: 0,
+    zIndex: 10,
+  },
+  title: {
+    color: "rgba(246, 243, 240, 0.87)",
+    fontSize: 17,
+    fontWeight: "600",
+  },
+  titleContainer: {
+    marginBottom: spacing.xl,
+  },
+  conversationContainer: {
+    zIndex: 1,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingTop: 90, // Space for close button - will be adjusted by safe area
+    paddingHorizontal: spacing.default,
+    paddingBottom: spacing.default,
+  },
+  // Message bubbles with clear glass effect
+  messageBubbleContainer: {
+    marginBottom: 12,
+  },
+  userAlign: {
+    alignItems: "flex-end",
+  },
+  samsaraAlign: {
+    alignItems: "flex-start",
+  },
+  messageBubble: {
+    maxWidth: "80%",
+    borderRadius: 20,
+    overflow: "hidden",
+    position: "relative",
+  },
+  userBubble: {
+    borderBottomRightRadius: 4,
+    // Clear glass border
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.15)",
+  },
+  samsaraBubble: {
+    borderBottomLeftRadius: 4,
+    // Subtle dark glass border
+    borderWidth: 1,
+    borderColor: "rgba(255, 255, 255, 0.1)",
+  },
+  // Glass overlay tints
+  glassOverlay: {
+    ...StyleSheet.absoluteFillObject,
+  },
+  // User messages: clear glass with subtle grey tint
+  userGlassOverlay: {
+    backgroundColor: "rgba(60, 60, 70, 0.35)",
+  },
+  // Samsara messages: dark frosted glass
+  samsaraGlassOverlay: {
+    backgroundColor: "rgba(30, 30, 35, 0.65)",
+  },
+  messageContent: {
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+  },
+  messageText: {
+    fontSize: 16,
+    lineHeight: 22,
+    fontFamily: "Rubik-Regular",
+  },
+  userText: {
+    color: "rgba(255, 255, 255, 0.95)",
+  },
+  samsaraText: {
+    color: "rgba(255, 255, 255, 0.95)",
+  },
+  typingBubble: {
+    minWidth: 56,
+    minHeight: 44,
+  },
+  typingContent: {
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // Input - consistent with AdaptiveInput component
+  inputContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: colors.background.input,
+    borderRadius: radius.xl,
+    paddingLeft: spacing.default,
+    paddingRight: spacing.xs,
+    paddingVertical: spacing.xs,
+    gap: spacing.md,
+    marginHorizontal: spacing.default,
+    marginBottom: spacing.sm,
+    marginTop: spacing.sm,
+    minHeight: 64,
+    maxHeight: 140,
+  },
+  textInput: {
+    flex: 1,
+    fontFamily: "Rubik-Regular",
+    fontSize: 16,
+    lineHeight: 24,
+    color: colors.text.black,
+    paddingVertical: spacing.sm,
+  },
+  sendButton: {
+    width: 48,
+    height: 48,
+    borderRadius: radius.round,
+    backgroundColor: colors.product.white,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  sendButtonDisabled: {
+    opacity: 0.4,
+  },
+  completionText: {
+    color: "rgba(246, 243, 240, 0.6)",
+    fontStyle: "italic",
+  },
+});
 
 export default SamsaraTextInput;

@@ -7,6 +7,7 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
 ## 1. Mobile Frontend
 
 ### Strengths
+
 - **Entry & auth**: `App.tsx` gates on fonts + auth, then renders `OnboardingFlow` with `initialStep={isAuthenticated ? 'home' : 'splash'}`. Flow is clear.
 - **Auth layer**: `authService` is a solid singleton (sign up/in, OAuth hooks, password reset, resend verification, session + `onAuthStateChange`). `useAuth` exposes state and methods cleanly.
 - **Error handling**: Central `AppError`, `ErrorCode`, `ERROR_MESSAGES`, and mappers for Supabase auth/DB. API client and services use it consistently.
@@ -16,6 +17,7 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
 - **UI**: Primitives (Typography, Flex, Box, Screen, SamsaraOrb, icons), shared components (Button, Input, etc.), and flow-specific screens are in place.
 
 ### Gaps / Risks
+
 - **OAuth not wired**: `OnboardingSignUpOptions` / `LoginSignInOptions` use `onGoogleSignUp={() => console.log(...)}` and `onAppleSignUp` similarly. No real OAuth yet.
 - **Forgot password not wired**: `LoginWelcomeBack` gets `onForgotPassword={() => console.log('Forgot password')}`. `ForgotPassword` screen exists but is never navigated to from the login flow.
 - **Home data not dynamic**: `HomeScreen` uses hardcoded `dayProgress`, `topicTitle`, `topicSubtitle`; not driven by `useProgram()` or exercise library.
@@ -27,6 +29,7 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
 ## 2. Backend (Supabase)
 
 ### Strengths
+
 - **Schema**: Tables and relationships match the domain: `users`, `user_preferences`, `safety_plans`, `episodes`, `exercise_library`, `activity_log`, `journal_entries`, `subscriptions`. Indexes and comments are in place.
 - **RLS**: All relevant tables have RLS and policies (e.g. “own profile”, “own preferences”, “own episodes”, etc.). `exercise_library` is read-only for published rows.
 - **Auth trigger**: `handle_new_user()` on `auth.users` creates `users`, `user_preferences`, `subscriptions`, and `safety_plans` for new signups. No client-side profile-creation RPC needed.
@@ -36,6 +39,7 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
   - **samsara-chat / samsara-voice**: CORS, Gemini 2.0 Flash, system instructions, and in-memory session history are implemented.
 
 ### Gaps / Risks
+
 - **Samsara auth**: `samsara-chat` and `samsara-voice` do not validate the user JWT. They accept any request that hits the function (e.g. with anon key). So:
   - No per-user rate limiting or abuse control.
   - No tying of conversations to a user for persistence or safety.
@@ -48,6 +52,7 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
 ## 3. Integration (Mobile ↔ Backend)
 
 ### Strengths
+
 - **Supabase client**: Single client in `lib/supabase.ts` with AsyncStorage, `autoRefreshToken`, `persistSession`. `AppState` used to start/stop token refresh.
 - **Env-aware URL**: `constants/supabase.ts` uses `__DEV__` and `Platform.OS` for local URLs (Android emulator vs iOS simulator). Anon key is set for dev.
 - **API usage**: Auth (Supabase Auth), profile, program, episodes, activities, journal, preferences, safety plan, and exercises are used via the same client (session sent automatically for RPC and table access). RPC names and parameters match the DB.
@@ -55,6 +60,7 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
 - **Samsara fallback**: `samsaraTextService` catches errors and uses local fallback responses when the backend is unavailable.
 
 ### Gaps / Risks
+
 - **Production config**: In `constants/supabase.ts`, production is hardcoded: `'https://your-project-id.supabase.co'` and `'your-production-anon-key-here'`. So production builds are not ready unless you change this or drive it from env (e.g. `EXPO_PUBLIC_SUPABASE_URL` / `EXPO_PUBLIC_SUPABASE_ANON_KEY`).
 - **Delete account URL**: Uses `process.env.EXPO_PUBLIC_SUPABASE_URL`. If that’s not set (e.g. in dev), the delete-account request will fail or point to the wrong host. Dev could use the same URL as in `constants/supabase.ts` for consistency.
 - **Samsara calls use anon key only**: `samsaraTextService` (and likely voice) send `Authorization: Bearer ${supabaseAnonKey}` instead of the user’s session token. So:
@@ -65,16 +71,16 @@ Evaluation of the SteadySelf mobile app across **frontend**, **backend**, and **
 
 ## 4. Summary Table
 
-| Area | Ready for dev / internal testing | Production blockers / to-dos |
-|------|-----------------------------------|------------------------------|
-| **Auth (email)** | Yes | Wire OAuth (Google/Apple) if required. |
-| **Forgot password** | UI only | Navigate from login to `ForgotPassword` and hook to `sendPasswordResetEmail`. |
-| **Profile & user** | Yes (trigger + RPCs) | — |
-| **Program / activities / journal** | Yes (hooks + API) | Seed or backfill `exercise_library` for 33-day content. |
-| **Samsara (text/voice)** | Yes (with fallback) | Use user JWT in Edge Functions; add per-user checks; move session store off in-memory. |
-| **Settings** | Mostly yes | Wire “Manage subscription” and “Send feedback”; fix Forgot Password from login. |
-| **Delete account** | Yes when URL is set | Rely on `EXPO_PUBLIC_*` or same URL as rest of app. |
-| **Production deploy** | No | Set production Supabase URL/anon key (or env); configure Edge Function secrets and optional session persistence for Samsara. |
+| Area                               | Ready for dev / internal testing | Production blockers / to-dos                                                                                                 |
+| ---------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| **Auth (email)**                   | Yes                              | Wire OAuth (Google/Apple) if required.                                                                                       |
+| **Forgot password**                | UI only                          | Navigate from login to `ForgotPassword` and hook to `sendPasswordResetEmail`.                                                |
+| **Profile & user**                 | Yes (trigger + RPCs)             | —                                                                                                                            |
+| **Program / activities / journal** | Yes (hooks + API)                | Seed or backfill `exercise_library` for 33-day content.                                                                      |
+| **Samsara (text/voice)**           | Yes (with fallback)              | Use user JWT in Edge Functions; add per-user checks; move session store off in-memory.                                       |
+| **Settings**                       | Mostly yes                       | Wire “Manage subscription” and “Send feedback”; fix Forgot Password from login.                                              |
+| **Delete account**                 | Yes when URL is set              | Rely on `EXPO_PUBLIC_*` or same URL as rest of app.                                                                          |
+| **Production deploy**              | No                               | Set production Supabase URL/anon key (or env); configure Edge Function secrets and optional session persistence for Samsara. |
 
 ---
 

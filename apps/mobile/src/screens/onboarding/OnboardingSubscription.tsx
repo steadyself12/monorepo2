@@ -4,7 +4,7 @@
  * Subscription plan selection with Monthly/Annual toggle
  * Based on Figma design: node 135-21890
  */
-import React, { useState } from 'react';
+import React, { useState } from "react";
 import {
   Screen,
   HomeIndicator,
@@ -14,25 +14,25 @@ import {
   ArrowLeftIcon,
   colors,
   radius,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { ProgressBar } from '../../components/ProgressBar';
-import { Button } from '../../components/Button';
-import { TouchableOpacity, StyleSheet, View, ViewStyle } from 'react-native';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { ProgressBar } from "../../components/ProgressBar";
+import { Button } from "../../components/Button";
+import { TouchableOpacity, StyleSheet, View, ViewStyle } from "react-native";
 
 // Safe BlurView wrapper that falls back to a View if native module isn't ready
 const SafeBlurView: React.FC<{
   intensity?: number;
-  tint?: 'light' | 'dark' | 'default';
+  tint?: "light" | "dark" | "default";
   style?: ViewStyle;
   children?: React.ReactNode;
 }> = ({ intensity, tint, style, children }) => {
   try {
-    const { BlurView } = require('expo-blur');
+    const { BlurView } = require("expo-blur");
     return (
-      <SafeBlurView intensity={intensity} tint={tint} style={style}>
+      <BlurView intensity={intensity} tint={tint} style={style}>
         {children}
-      </SafeBlurView>
+      </BlurView>
     );
   } catch {
     // Fallback to a regular view with semi-transparent background
@@ -47,7 +47,7 @@ export interface OnboardingSubscriptionProps {
   /** Called when back is pressed */
   onBack?: () => void;
   /** Called when subscription is selected */
-  onSelectPlan?: (plan: string, billing: 'monthly' | 'annual') => void;
+  onSelectPlan?: (plan: string, billing: "monthly" | "annual") => void;
   /** Current step */
   currentStep?: number;
   /** Total steps */
@@ -59,25 +59,25 @@ export interface OnboardingSubscriptionProps {
 // ============================================
 const PLANS = [
   {
-    id: 'essential',
-    name: 'Essential',
-    description: 'Up to 12 conversations per month',
-    monthlyPrice: '$19.99',
-    annualPrice: '$199.99',
+    id: "essential",
+    name: "Essential",
+    description: "Up to 12 conversations per month",
+    monthlyPrice: "$19.99",
+    annualPrice: "$199.99",
   },
   {
-    id: 'standard',
-    name: 'Standard',
-    description: 'Up to 33 conversations and unlock \'Manage Anxiety\' program',
-    monthlyPrice: '$24.99',
-    annualPrice: '$249.99',
+    id: "standard",
+    name: "Standard",
+    description: "Up to 33 conversations and unlock 'Manage Anxiety' program",
+    monthlyPrice: "$24.99",
+    annualPrice: "$249.99",
   },
   {
-    id: 'unlimited',
-    name: 'Unlimited',
-    description: 'Unlimited conversations + \'Manage Anxiety\' program',
-    monthlyPrice: '$39.99',
-    annualPrice: '$399.99',
+    id: "unlimited",
+    name: "Unlimited",
+    description: "Unlimited conversations + 'Manage Anxiety' program",
+    monthlyPrice: "$39.99",
+    annualPrice: "$399.99",
   },
 ];
 
@@ -90,7 +90,7 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
   currentStep = 3,
   totalSteps = 5,
 }) => {
-  const [billing, setBilling] = useState<'monthly' | 'annual'>('monthly');
+  const [billing, setBilling] = useState<"monthly" | "annual">("monthly");
   const [selectedPlan, setSelectedPlan] = useState<string | null>(null);
 
   const handleContinue = () => {
@@ -120,28 +120,28 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
 
       {/* Title - Centered */}
       <Flex align="center" px="default" pt="default" pb="lg">
-        <Typography variant="h2" color="primary" style={{ textAlign: 'center' }}>
+        <Typography
+          variant="h2"
+          color="primary"
+          style={{ textAlign: "center" }}
+        >
           Become more steady with us
-        </Typography>
-        <Typography variant="body" color="secondary" style={{ textAlign: 'center' }}>
-          XXXXX
         </Typography>
       </Flex>
 
       <Flex flex={1} px="default" pb="default" justify="space-between">
-
         {/* Billing Toggle */}
         <Flex row gap="xs">
           <TouchableOpacity
             style={[
               styles.toggleButton,
-              billing === 'monthly' && styles.toggleButtonActive,
+              billing === "monthly" && styles.toggleButtonActive,
             ]}
-            onPress={() => setBilling('monthly')}
+            onPress={() => setBilling("monthly")}
           >
             <Typography
               variant="body"
-              color={billing === 'monthly' ? 'black' : 'secondary'}
+              color={billing === "monthly" ? "black" : "secondary"}
             >
               Monthly
             </Typography>
@@ -149,13 +149,13 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
           <TouchableOpacity
             style={[
               styles.toggleButton,
-              billing === 'annual' && styles.toggleButtonActive,
+              billing === "annual" && styles.toggleButtonActive,
             ]}
-            onPress={() => setBilling('annual')}
+            onPress={() => setBilling("annual")}
           >
             <Typography
               variant="body"
-              color={billing === 'annual' ? 'black' : 'secondary'}
+              color={billing === "annual" ? "black" : "secondary"}
             >
               Annual
             </Typography>
@@ -166,8 +166,9 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
         <Flex gap="sm" flex={1} justify="center">
           {PLANS.map((plan) => {
             const isSelected = selectedPlan === plan.id;
-            const price = billing === 'monthly' ? plan.monthlyPrice : plan.annualPrice;
-            
+            const price =
+              billing === "monthly" ? plan.monthlyPrice : plan.annualPrice;
+
             return (
               <TouchableOpacity
                 key={plan.id}
@@ -177,7 +178,9 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
                 <Box
                   borderRadius={radius.md}
                   borderWidth={isSelected ? 2 : 1}
-                  borderColor={isSelected ? colors.accent.purple : colors.neutralDark[300]}
+                  borderColor={
+                    isSelected ? colors.accent.purple : colors.neutralDark[300]
+                  }
                   overflow="hidden"
                 >
                   <SafeBlurView
@@ -185,16 +188,16 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
                     tint="dark"
                     style={{
                       padding: 16,
-                      backgroundColor: isSelected 
-                        ? 'rgba(163, 141, 242, 0.15)' 
-                        : 'rgba(42, 42, 42, 0.6)',
+                      backgroundColor: isSelected
+                        ? "rgba(163, 141, 242, 0.15)"
+                        : "rgba(42, 42, 42, 0.6)",
                     }}
                   >
                     <Flex row justify="space-between" align="center">
                       <Flex flex={1} gap="xs">
-                        <Typography 
-                          variant="h2" 
-                          color="primary" 
+                        <Typography
+                          variant="h2"
+                          color="primary"
                           style={{ fontSize: 24 }}
                         >
                           {plan.name}
@@ -251,8 +254,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     borderRadius: 16,
     backgroundColor: colors.button.secondary,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
   toggleButtonActive: {
     backgroundColor: colors.product.white,

@@ -4,11 +4,11 @@
  * Primary logo, logo with wordmark variants
  * Based on Figma design specifications
  */
-import React from 'react';
-import { View, StyleSheet, ViewStyle } from 'react-native';
-import Svg, { G, Path, ClipPath, Rect, Defs } from 'react-native-svg';
-import { colors } from '../colors';
-import { radius } from '../radius';
+import React from "react";
+import { View, StyleSheet, ViewStyle } from "react-native";
+import Svg, { G, Path, ClipPath, Rect, Defs } from "react-native-svg";
+import { colors } from "../colors";
+import { radius } from "../radius";
 
 // ============================================
 // LOGO SVG COMPONENT
@@ -21,7 +21,10 @@ interface LogoSvgProps {
 /**
  * Primary Logo SVG - The colorful pinwheel mark
  */
-export const LogoSvg: React.FC<LogoSvgProps> = ({ width = 41, height = 36 }) => {
+export const LogoSvg: React.FC<LogoSvgProps> = ({
+  width = 41,
+  height = 36,
+}) => {
   const scale = width / 41;
   const scaledHeight = 36 * scale;
 
@@ -67,7 +70,7 @@ export const LogoSvg: React.FC<LogoSvgProps> = ({ width = 41, height = 36 }) => 
 // ============================================
 export interface LogoProps {
   /** Size variant */
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: "sm" | "md" | "lg" | "xl" | "2xl" | "3xl";
   /** Show logo on dark background container */
   withBackground?: boolean;
   /** Custom style for container */
@@ -79,6 +82,8 @@ const logoSizes = {
   md: { width: 36, height: 32 },
   lg: { width: 41, height: 36 },
   xl: { width: 52, height: 46 },
+  "2xl": { width: 72, height: 63 },
+  "3xl": { width: 96, height: 84 },
 };
 
 const containerSizes = {
@@ -86,13 +91,15 @@ const containerSizes = {
   md: 56,
   lg: 64,
   xl: 80,
+  "2xl": 100,
+  "3xl": 120,
 };
 
 /**
  * Primary Logo - Just the pinwheel mark
  */
 export const Logo: React.FC<LogoProps> = ({
-  size = 'md',
+  size = "md",
   withBackground = false,
   style,
 }) => {
@@ -100,7 +107,13 @@ export const Logo: React.FC<LogoProps> = ({
 
   if (withBackground) {
     return (
-      <View style={[styles.container, { width: containerSizes[size], height: containerSizes[size] }, style]}>
+      <View
+        style={[
+          styles.container,
+          { width: containerSizes[size], height: containerSizes[size] },
+          style,
+        ]}
+      >
         <LogoSvg width={width} height={height} />
       </View>
     );
@@ -120,7 +133,7 @@ export interface AppIconProps {
   /** Size of the icon */
   size?: number;
   /** Border radius style */
-  variant?: 'squircle' | 'rounded';
+  variant?: "squircle" | "rounded";
   /** Custom style */
   style?: ViewStyle;
 }
@@ -131,11 +144,11 @@ export interface AppIconProps {
  */
 export const AppIcon: React.FC<AppIconProps> = ({
   size = 64,
-  variant = 'rounded',
+  variant = "rounded",
   style,
 }) => {
   const logoWidth = size * 0.63; // Logo takes ~63% of container
-  const borderRadiusValue = variant === 'squircle' ? size * 0.22 : radius.md;
+  const borderRadiusValue = variant === "squircle" ? size * 0.22 : radius.md;
 
   return (
     <View
@@ -161,14 +174,14 @@ const styles = StyleSheet.create({
   container: {
     backgroundColor: colors.product.black,
     borderRadius: radius.md,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
   appIconContainer: {
     backgroundColor: colors.product.darkSurface,
-    alignItems: 'center',
-    justifyContent: 'center',
-    overflow: 'hidden',
+    alignItems: "center",
+    justifyContent: "center",
+    overflow: "hidden",
   },
 });
 

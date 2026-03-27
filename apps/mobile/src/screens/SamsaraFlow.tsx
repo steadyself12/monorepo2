@@ -4,31 +4,116 @@
  * Complete flow from Samsara session to After Care
  * Connected to backend for episode tracking
  */
-import React, { useState, useEffect } from 'react';
-import { SamsaraVoiceInput } from './samsara/SamsaraVoiceInput';
-import { SamsaraTextInput } from './samsara/SamsaraTextInput';
-import { FeelingsBefore } from './aftercare/FeelingsBefore';
-import { FeelingsAfter } from './aftercare/FeelingsAfter';
-import { CareLink } from './aftercare/CareLink';
-import { QuoteScreen } from './aftercare/QuoteScreen';
-import { useEpisodes, useUser } from '../services/hooks';
+import React, { useState, useEffect, useRef } from "react";
+import { View, Text, StyleSheet, TouchableOpacity } from "react-native";
+import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
+import { SamsaraVoiceInput } from "./samsara/SamsaraVoiceInput";
+import { SamsaraTextInput } from "./samsara/SamsaraTextInput";
+import { colors } from "../primitives";
+import { FeelingsBefore } from "./aftercare/FeelingsBefore";
+import { FeelingsAfter } from "./aftercare/FeelingsAfter";
+import { CareLink } from "./aftercare/CareLink";
+import { QuoteScreen } from "./aftercare/QuoteScreen";
+import { LoadingScreen } from "../components/LoadingScreen";
+import { ErrorBoundary } from "../components/ErrorBoundary";
+import { useEpisodes, useUser } from "../services/hooks";
+import { getQuoteForToday } from "./aftercare/quotes";
+
+// Custom fallback UI for Samsara errors
+const SamsaraErrorFallback: React.FC<{
+  onRetry: () => void;
+  onSwitchToText: () => void;
+}> = ({ onRetry, onSwitchToText }) => (
+  <View style={samsaraErrorStyles.container}>
+    <Text style={samsaraErrorStyles.title}>Something went wrong</Text>
+    <Text style={samsaraErrorStyles.message}>
+      We had trouble with the voice session. Would you like to try again or use
+      text chat?
+    </Text>
+    <TouchableOpacity
+      style={samsaraErrorStyles.primaryButton}
+      onPress={onRetry}
+    >
+      <Text style={samsaraErrorStyles.primaryButtonText}>Try Again</Text>
+    </TouchableOpacity>
+    <TouchableOpacity
+      style={samsaraErrorStyles.secondaryButton}
+      onPress={onSwitchToText}
+    >
+      <Text style={samsaraErrorStyles.secondaryButtonText}>Use Text Chat</Text>
+    </TouchableOpacity>
+  </View>
+);
+
+const samsaraErrorStyles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: colors.product.black,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  title: {
+    fontSize: 24,
+    fontWeight: "600",
+    color: "#FFFFFF",
+    marginBottom: 12,
+    textAlign: "center",
+  },
+  message: {
+    fontSize: 16,
+    color: "#888888",
+    textAlign: "center",
+    marginBottom: 32,
+    lineHeight: 24,
+  },
+  primaryButton: {
+    backgroundColor: "#FFFFFF",
+    paddingHorizontal: 32,
+    paddingVertical: 16,
+    borderRadius: 24,
+    marginBottom: 12,
+    minWidth: 200,
+  },
+  primaryButtonText: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#101010",
+    textAlign: "center",
+  },
+  secondaryButton: {
+    paddingHorizontal: 32,
+    paddingVertical: 16,
+    borderRadius: 24,
+    minWidth: 200,
+  },
+  secondaryButtonText: {
+    fontSize: 16,
+    color: "#FFFFFF",
+    textAlign: "center",
+  },
+});
 
 // ============================================
 // TYPES
 // ============================================
 type FlowScreen =
-  | 'voice-input'
-  | 'text-input'
-  | 'feelings-before'
-  | 'feelings-after'
-  | 'care-link'
-  | 'quote';
+  | "voice-input"
+  | "text-input"
+  | "feelings-before"
+  | "feelings-after"
+  | "care-link"
+  | "quote";
 
 export interface SamsaraFlowProps {
   /** Called when the entire flow is completed */
   onComplete?: () => void;
   /** Called when user exits the flow */
   onExit?: () => void;
+  /** Called when user wants to start today's session (Managing Anxiety) */
+  onStartSession?: () => void;
+  /** Called when user presses emergency/help button or AI recommends emergency services */
+  onEmergency?: () => void;
   /** Initial screen to show */
   initialScreen?: FlowScreen;
   /** User's name for personalization */
@@ -41,19 +126,54 @@ export interface SamsaraFlowProps {
 export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
   onComplete,
   onExit,
-  initialScreen = 'voice-input',
-  userName = 'You',
+  onStartSession,
+  onEmergency,
+  initialScreen = "voice-input",
+  userName = "You",
 }) => {
   const [currentScreen, setCurrentScreen] = useState<FlowScreen>(initialScreen);
   const [feelingBefore, setFeelingBefore] = useState<number>(0);
   const [feelingAfter, setFeelingAfter] = useState<number>(0);
+  const [isLoading, setIsLoading] = useState(false);
+  const [showLoadingScreen, setShowLoadingScreen] = useState(false);
+  const loadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Show loading screen only after 3 seconds of loading
+  useEffect(() => {
+    if (isLoading) {
+      loadingTimerRef.current = setTimeout(() => {
+        setShowLoadingScreen(true);
+      }, 3000);
+    } else {
+      if (loadingTimerRef.current) {
+        clearTimeout(loadingTimerRef.current);
+        loadingTimerRef.current = null;
+      }
+      setShowLoadingScreen(false);
+    }
+
+    return () => {
+      if (loadingTimerRef.current) {
+        clearTimeout(loadingTimerRef.current);
+      }
+    };
+  }, [isLoading]);
+
+  // Smooth transition helper
+  const navigateTo = (screen: FlowScreen) => {
+    setCurrentScreen(screen);
+  };
 
   // Backend hooks
   const { profile } = useUser();
-  const { currentEpisode, startEpisode, updateEpisode, endEpisode } = useEpisodes();
+  const { currentEpisode, startEpisode, updateEpisode, endEpisode } =
+    useEpisodes();
 
   // Use profile name if available
   const displayName = profile?.display_name || userName;
+
+  // Get today's quote (same quote all day regardless of session count)
+  const dailyQuote = getQuoteForToday();
 
   // Create episode when flow starts
   useEffect(() => {
@@ -63,8 +183,8 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
           await startEpisode({
             initialIntensity: 5, // Default middle intensity
           });
-        } catch (error) {
-          console.error('Failed to create episode:', error);
+        } catch {
+          // Episode creation failed - continue without tracking
         }
       }
     };
@@ -77,133 +197,167 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
 
   const handleHelp = () => {
     // Navigate to mental health hotlines
-    console.log('Help requested');
+    onEmergency?.();
   };
 
   // Navigate based on current screen
   const renderScreen = () => {
     switch (currentScreen) {
-      case 'voice-input':
+      case "voice-input":
         return (
-          <SamsaraVoiceInput
-            onClose={handleClose}
-            onHelp={handleHelp}
-            onCantSpeak={() => setCurrentScreen('text-input')}
-          />
+          <ErrorBoundary
+            fallback={
+              <SamsaraErrorFallback
+                onRetry={() => setCurrentScreen("voice-input")}
+                onSwitchToText={() => navigateTo("text-input")}
+              />
+            }
+          >
+            <SamsaraVoiceInput
+              onClose={handleClose}
+              onHelp={handleHelp}
+              onCantSpeak={() => navigateTo("text-input")}
+              onComplete={() => navigateTo("feelings-before")}
+            />
+          </ErrorBoundary>
         );
 
-      case 'text-input':
+      case "text-input":
         return (
-          <SamsaraTextInput
-            onClose={handleClose}
-            onHelp={handleHelp}
-            onSendMessage={(message) => {
-              console.log('Message sent:', message);
-              // Message is displayed in the component
-            }}
-            onMessageTap={() => {
-              // Navigate to feelings-before when user taps after message is displayed
-              setCurrentScreen('feelings-before');
-            }}
-            onCantType={() => setCurrentScreen('voice-input')}
-          />
+          <ErrorBoundary
+            fallback={
+              <SamsaraErrorFallback
+                onRetry={() => setCurrentScreen("text-input")}
+                onSwitchToText={() => navigateTo("text-input")}
+              />
+            }
+          >
+            <SamsaraTextInput
+              onClose={handleClose}
+              onHelp={handleHelp}
+              onSendMessage={() => {
+                // Message tracking handled by service
+              }}
+              onMessageTap={() => {
+                navigateTo("feelings-before");
+              }}
+            />
+          </ErrorBoundary>
         );
 
-      case 'feelings-before':
+      case "feelings-before":
         return (
           <FeelingsBefore
-            currentStep={2}
+            currentStep={1}
             totalSteps={3}
             onNext={async (value) => {
               setFeelingBefore(value);
-              // Update episode with before rating (scale 0-5 to 1-10)
+              setIsLoading(true);
               if (currentEpisode) {
                 try {
+                  // Map 0-5 slider to 10-1 intensity (0=worst→10, 5=best→1)
+                  // Clamp to 1-10 to satisfy database constraint
+                  const intensity = Math.min(10, Math.max(1, 10 - value * 2));
                   await updateEpisode({
-                    currentIntensity: Math.round((5 - value) * 2) + 1, // Invert: 0=great=low intensity
+                    currentIntensity: intensity,
                   });
-                } catch (error) {
-                  console.error('Failed to update episode:', error);
+                } catch {
+                  // Update failed - continue anyway
                 }
               }
-              setCurrentScreen('feelings-after');
+              setIsLoading(false);
+              navigateTo("feelings-after");
             }}
           />
         );
 
-      case 'feelings-after':
+      case "feelings-after":
         return (
           <FeelingsAfter
             currentStep={2}
             totalSteps={3}
-            onBack={() => setCurrentScreen('feelings-before')}
+            onBack={() => navigateTo("feelings-before")}
             onNext={async (value) => {
               setFeelingAfter(value);
-              // End episode with after rating
+              setIsLoading(true);
               if (currentEpisode) {
                 try {
+                  // Map 0-5 slider to 10-1 intensity (0=worst→10, 5=best→1)
+                  // Clamp to 1-10 to satisfy database constraint
+                  const intensity = Math.min(10, Math.max(1, 10 - value * 2));
                   await endEpisode({
-                    finalIntensity: Math.round((5 - value) * 2) + 1, // Invert: 0=great=low intensity
+                    finalIntensity: intensity,
                     aftercareRating: value,
                   });
-                } catch (error) {
-                  console.error('Failed to end episode:', error);
+                } catch {
+                  // End failed - continue anyway
                 }
               }
-              setCurrentScreen('care-link');
+              setIsLoading(false);
+              navigateTo("care-link");
             }}
           />
         );
 
-      case 'care-link':
+      case "care-link":
         return (
           <CareLink
             currentStep={3}
             totalSteps={3}
-            onBack={() => setCurrentScreen('feelings-after')}
-            onSendCareLink={(message) => {
-              console.log('Care link sent:', message);
-              setCurrentScreen('quote');
+            onBack={() => navigateTo("feelings-after")}
+            onSendCareLink={() => {
+              navigateTo("quote");
             }}
-            onContinueWithoutSending={() => setCurrentScreen('quote')}
+            onContinueWithoutSending={() => navigateTo("quote")}
           />
         );
 
-      case 'quote':
+      case "quote":
         return (
           <QuoteScreen
-            onBack={() => setCurrentScreen('care-link')}
+            onBack={() => navigateTo("care-link")}
             onClose={handleClose}
-            onGetBackIntoWorld={() => {
-              onComplete?.();
-            }}
-            onStartSession={async () => {
-              // Start a new session - create new episode
-              try {
-                await startEpisode({
-                  initialIntensity: 5,
-                });
-              } catch (error) {
-                console.error('Failed to create new episode:', error);
-              }
-              setCurrentScreen('voice-input');
-            }}
+            onStartSession={onStartSession}
+            quote={dailyQuote.text}
+            highlight={dailyQuote.highlight}
             userName={displayName}
           />
         );
 
       default:
         return (
-          <SamsaraVoiceInput
-            onClose={handleClose}
-            onHelp={handleHelp}
-            onCantSpeak={() => setCurrentScreen('text-input')}
-          />
+          <ErrorBoundary
+            fallback={
+              <SamsaraErrorFallback
+                onRetry={() => setCurrentScreen("voice-input")}
+                onSwitchToText={() => navigateTo("text-input")}
+              />
+            }
+          >
+            <SamsaraVoiceInput
+              onClose={handleClose}
+              onHelp={handleHelp}
+              onCantSpeak={() => navigateTo("text-input")}
+            />
+          </ErrorBoundary>
         );
     }
   };
 
-  return renderScreen();
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.product.black }}>
+      <Animated.View
+        key={currentScreen}
+        entering={FadeIn.duration(200)}
+        exiting={FadeOut.duration(150)}
+        style={{ flex: 1 }}
+      >
+        {renderScreen()}
+      </Animated.View>
+
+      {showLoadingScreen && <LoadingScreen />}
+    </View>
+  );
 };
 
 export default SamsaraFlow;

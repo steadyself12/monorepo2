@@ -5,7 +5,9 @@
  * Handles navigation between MAHome and all exercise types
  * Connected to backend for progress tracking
  */
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from "react";
+import { View } from "react-native";
+import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import {
   MAHome,
   BreathingStart,
@@ -13,7 +15,6 @@ import {
   BreathingComplete,
   JournalingStart,
   JournalingInput,
-  JournalingSaveModal,
   JournalingComplete,
   MeditationStart,
   MeditationPlaying,
@@ -21,27 +22,36 @@ import {
   ReframeStart,
   ReframeGroundingInput,
   ReframeComplete,
-} from './managingAnxiety';
-import type { GroundingSense } from './managingAnxiety';
-import { useUser, useProgram, useActivities, useJournal, useExercises } from '../services/hooks';
+} from "./managingAnxiety";
+import type { GroundingSense } from "./managingAnxiety";
+import { LoadingScreen } from "../components/LoadingScreen";
+import {
+  useUser,
+  useProgram,
+  useActivities,
+  useJournal,
+  useExercises,
+} from "../services/hooks";
+import { colors } from "../primitives";
+import { supabaseUrl } from "../../constants/supabase";
 
 // ============================================
 // TYPES
 // ============================================
 type MAScreen =
-  | 'home'
-  | 'breathingStart'
-  | 'breathingAnimation'
-  | 'breathingComplete'
-  | 'journalingStart'
-  | 'journalingInput'
-  | 'journalingComplete'
-  | 'meditationStart'
-  | 'meditationPlaying'
-  | 'meditationComplete'
-  | 'reframeStart'
-  | 'reframeGroundingInput'
-  | 'reframeComplete';
+  | "home"
+  | "breathingStart"
+  | "breathingAnimation"
+  | "breathingComplete"
+  | "journalingStart"
+  | "journalingInput"
+  | "journalingComplete"
+  | "meditationStart"
+  | "meditationPlaying"
+  | "meditationComplete"
+  | "reframeStart"
+  | "reframeGroundingInput"
+  | "reframeComplete";
 
 export interface ManagingAnxietyFlowProps {
   /** Called when user exits the flow */
@@ -55,21 +65,44 @@ export interface ManagingAnxietyFlowProps {
 // ============================================
 export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   onExit,
-  initialScreen = 'home',
+  initialScreen = "home",
 }) => {
   const [currentScreen, setCurrentScreen] = useState<MAScreen>(initialScreen);
 
   // Backend hooks for data
   const { profile } = useUser();
   const { progress, startProgram, completeDay } = useProgram();
-  const { startActivity, completeActivity, currentActivity } = useActivities();
-  const { createEntry } = useJournal();
+  const {
+    startActivity,
+    completeActivity,
+    currentActivity,
+    getCompletedForDay,
+  } = useActivities();
+  const { createEntry, updateEntry, getEntryByProgramDay } = useJournal();
 
-  // Derived state from backend
-  const userName = profile?.display_name || 'Friend';
+  // Track which exercises are completed today
+  const [completedExercises, setCompletedExercises] = useState<Set<string>>(
+    new Set(),
+  );
+  const loadedDayRef = useRef<number | null>(null);
+  const isLoadingRef = useRef(false); // Prevent duplicate API calls during loading
+
+  // State for journaling flow
+  const [journalingText, setJournalingText] = useState<string>("");
+  const [journalEntryId, setJournalEntryId] = useState<string | null>(null);
+  const [isEditingJournal, setIsEditingJournal] = useState(false);
+
+  // Derived state from backend - use first name only
+  const getFirstName = (fullName: string | null | undefined): string => {
+    if (!fullName) return "Friend";
+    const firstName = fullName.trim().split(/\s+/)[0];
+    return firstName || "Friend";
+  };
+  const userName = getFirstName(profile?.display_name);
   const currentDay = progress?.currentDay || 1;
   const totalDays = 33;
-  const completedCount = progress?.completedDays?.length || 0;
+  // completedCount shows how many exercises done TODAY (not total days)
+  const todayCompletedCount = completedExercises.size;
 
   // Fetch daily exercises based on current day
   const { exercises } = useExercises(currentDay);
@@ -82,18 +115,66 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   // Auto-start program if user hasn't started yet
   useEffect(() => {
     if (progress && !progress.startedAt) {
-      startProgram().catch(console.error);
+      startProgram().catch((err) => __DEV__ && console.error(err));
     }
   }, [progress, startProgram]);
 
-  // State for journaling flow
-  const [journalingText, setJournalingText] = useState<string>('');
-  const [showJournalingModal, setShowJournalingModal] = useState(false);
+  // Load completed exercises from backend when day changes
+  useEffect(() => {
+    // Skip if we've already loaded for this exact day or currently loading
+    if (loadedDayRef.current === currentDay || isLoadingRef.current) return;
 
-  // State for reframe flow
-  const [reframeSense, setReframeSense] = useState<GroundingSense>('see');
-  const [reframeStep, setReframeStep] = useState(1);
-  const [reframeItems, setReframeItems] = useState<Record<GroundingSense, string[]>>({
+    const previousDay = loadedDayRef.current;
+    isLoadingRef.current = true; // Mark as loading to prevent duplicate calls
+
+    const loadCompletedExercises = async () => {
+      try {
+        const completed = await getCompletedForDay(currentDay);
+
+        // Only update state after we have data (prevents flicker)
+        loadedDayRef.current = currentDay;
+
+        if (previousDay !== null && previousDay !== currentDay) {
+          // Day actually changed - start fresh with DB data for new day
+          setCompletedExercises(new Set(completed));
+          // Reset reframe items for new day
+          setReframeItems({
+            see: [],
+            feel: [],
+            hear: [],
+            smell: [],
+            taste: [],
+          });
+        } else {
+          // Same day or initial load - merge DB data with local state (never reduce count)
+          setCompletedExercises((prev) => {
+            const merged = new Set(prev);
+            completed.forEach((type) => merged.add(type));
+            return merged;
+          });
+        }
+      } catch (error) {
+        if (__DEV__)
+          console.error("Failed to load completed exercises:", error);
+        // Mark as loaded even on error to prevent infinite retries
+        loadedDayRef.current = currentDay;
+
+        // On error: if new day, start empty; if same day, keep current state
+        if (previousDay !== null && previousDay !== currentDay) {
+          setCompletedExercises(new Set());
+        }
+        // Same day error: do nothing, keep current state
+      } finally {
+        isLoadingRef.current = false; // Done loading
+      }
+    };
+    loadCompletedExercises();
+  }, [currentDay, getCompletedForDay]);
+
+  // State for reframe flow - stores items collected during exercise
+  const [reframeItems, setReframeItems] = useState<
+    Record<GroundingSense, string[]>
+  >({
     see: [],
     feel: [],
     hear: [],
@@ -103,73 +184,74 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
 
   // Track exercise completion
   const handleExerciseComplete = async (
-    exerciseType: 'breathing' | 'journaling' | 'meditation' | 'reframe',
-    data?: Record<string, unknown>
+    exerciseType: "breathing" | "journaling" | "meditation" | "reframe",
+    data?: Record<string, unknown>,
   ) => {
     // Complete the current activity
     if (currentActivity) {
       await completeActivity({
         activityData: data,
-        outcome: 'completed',
-      }).catch(console.error);
+        outcome: "completed",
+      }).catch((err) => __DEV__ && console.error(err));
     }
 
-    // If all exercises for the day are done, mark day as complete
-    // For now, completing any exercise progresses the program
-    if (progress?.currentDay) {
-      await completeDay(progress.currentDay).catch(console.error);
+    // Mark this exercise as completed for today
+    const newCompletedExercises = new Set(completedExercises);
+    newCompletedExercises.add(exerciseType);
+    setCompletedExercises(newCompletedExercises);
+
+    // If all 4 exercises for the day are done, mark day as complete
+    if (newCompletedExercises.size >= 4 && progress?.currentDay) {
+      await completeDay(progress.currentDay).catch(
+        (err) => __DEV__ && console.error(err),
+      );
     }
   };
 
   // Start tracking when exercise begins
   const handleExerciseStart = async (
-    exerciseType: 'breathing' | 'journaling' | 'meditation' | 'reframe'
+    exerciseType: "breathing" | "journaling" | "meditation" | "reframe",
   ) => {
     await startActivity({
       activityType: exerciseType,
-      context: 'managing_anxiety',
+      context: "managing_anxiety",
       programDay: currentDay,
-    }).catch(console.error);
+    }).catch((err) => __DEV__ && console.error(err));
   };
 
   const handleBack = () => {
     // Navigate back through the flow
     switch (currentScreen) {
-      case 'home':
+      case "home":
         onExit?.();
         break;
-      case 'breathingAnimation':
-        setCurrentScreen('breathingStart');
+      case "breathingAnimation":
+        setCurrentScreen("breathingStart");
         break;
-      case 'breathingComplete':
-        setCurrentScreen('home');
+      case "breathingComplete":
+        setCurrentScreen("home");
         break;
-      case 'journalingInput':
-        setCurrentScreen('journalingStart');
+      case "journalingInput":
+        setCurrentScreen("journalingStart");
         break;
-      case 'journalingComplete':
-        setCurrentScreen('home');
+      case "journalingComplete":
+        setCurrentScreen("home");
         break;
-      case 'meditationPlaying':
-        setCurrentScreen('meditationStart');
+      case "meditationPlaying":
+        setCurrentScreen("meditationStart");
         break;
-      case 'meditationComplete':
-        setCurrentScreen('home');
+      case "meditationComplete":
+        setCurrentScreen("home");
         break;
-      case 'reframeGroundingInput':
-        if (reframeStep === 1) {
-          setCurrentScreen('reframeStart');
-        } else {
-          setReframeStep(reframeStep - 1);
-          const senses: GroundingSense[] = ['see', 'feel', 'hear', 'smell', 'taste'];
-          setReframeSense(senses[reframeStep - 2]);
-        }
+      case "reframeGroundingInput":
+        // The new component handles internal navigation, close goes back to home
+        setCurrentScreen("home");
         break;
-      case 'reframeComplete':
-        setCurrentScreen('home');
+      case "reframeComplete":
+        setCurrentScreen("home");
         break;
       default:
-        setCurrentScreen('home');
+        setCurrentScreen("home");
         break;
     }
   };
@@ -177,27 +259,27 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   // Navigate based on current screen
   const renderScreen = () => {
     switch (currentScreen) {
-      case 'home':
+      case "home":
         return (
           <MAHome
             userName={userName}
             currentDay={currentDay}
             totalDays={totalDays}
-            completedCount={completedCount}
+            completedCount={todayCompletedCount}
             onBack={handleBack}
             onExercisePress={(exercise) => {
               switch (exercise) {
-                case 'breathing':
-                  setCurrentScreen('breathingStart');
+                case "breathing":
+                  setCurrentScreen("breathingStart");
                   break;
-                case 'journalling':
-                  setCurrentScreen('journalingStart');
+                case "journalling":
+                  setCurrentScreen("journalingStart");
                   break;
-                case 'meditation':
-                  setCurrentScreen('meditationStart');
+                case "meditation":
+                  setCurrentScreen("meditationStart");
                   break;
-                case 'reframe':
-                  setCurrentScreen('reframeStart');
+                case "reframe":
+                  setCurrentScreen("reframeStart");
                   break;
               }
             }}
@@ -205,18 +287,18 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
           />
         );
 
-      case 'breathingStart':
+      case "breathingStart":
         return (
           <BreathingStart
             onBack={handleBack}
             onBegin={() => {
-              handleExerciseStart('breathing');
-              setCurrentScreen('breathingAnimation');
+              handleExerciseStart("breathing");
+              setCurrentScreen("breathingAnimation");
             }}
           />
         );
 
-      case 'breathingAnimation':
+      case "breathingAnimation":
         return (
           <BreathingAnimation
             cycles={breathingConfig?.cycles || 4}
@@ -227,209 +309,248 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
               hold2: (breathingConfig?.hold2 || 4) * 1000,
             }}
             hapticsEnabled={breathingConfig?.haptics ?? true}
-            onComplete={() => setCurrentScreen('breathingComplete')}
+            onComplete={() => setCurrentScreen("breathingComplete")}
+            onClose={() => setCurrentScreen("breathingStart")}
           />
         );
 
-      case 'breathingComplete':
+      case "breathingComplete":
         return (
           <BreathingComplete
             onNextExercise={() => {
-              handleExerciseComplete('breathing', { cycles: 4 });
-              setCurrentScreen('home');
+              handleExerciseComplete("breathing", {
+                cycles: breathingConfig?.cycles || 4,
+                pattern: breathingConfig?.pattern || "box",
+                inhale: breathingConfig?.inhale || 4,
+                exhale: breathingConfig?.exhale || 4,
+                hold1: breathingConfig?.hold1 || 4,
+                hold2: breathingConfig?.hold2 || 4,
+              });
+              setCurrentScreen("home");
             }}
             onBackToPlan={() => {
-              handleExerciseComplete('breathing', { cycles: 4 });
-              setCurrentScreen('home');
+              handleExerciseComplete("breathing", {
+                cycles: breathingConfig?.cycles || 4,
+                pattern: breathingConfig?.pattern || "box",
+              });
+              setCurrentScreen("home");
             }}
           />
         );
 
-      case 'journalingStart':
+      case "journalingStart":
         return (
           <JournalingStart
             onBack={handleBack}
-            onBegin={() => {
-              handleExerciseStart('journaling');
-              setCurrentScreen('journalingInput');
+            onBegin={async () => {
+              // Check for existing journal entry for this day
+              try {
+                const existingEntry = await getEntryByProgramDay(currentDay);
+                if (existingEntry) {
+                  // Load existing entry for editing
+                  setJournalingText(existingEntry.text || "");
+                  setJournalEntryId(existingEntry.id);
+                  setIsEditingJournal(true);
+                } else {
+                  // Start fresh
+                  setJournalingText("");
+                  setJournalEntryId(null);
+                  setIsEditingJournal(false);
+                }
+              } catch (error) {
+                if (__DEV__)
+                  console.error("Failed to check existing entry:", error);
+                setJournalingText("");
+                setJournalEntryId(null);
+                setIsEditingJournal(false);
+              }
+              handleExerciseStart("journaling");
+              setCurrentScreen("journalingInput");
             }}
           />
         );
 
-      case 'journalingInput':
+      case "journalingInput":
         return (
-          <>
-            <JournalingInput
-              question={journalingConfig?.question}
-              highlightedWord={journalingConfig?.highlightedWord}
-              suffix={journalingConfig?.suffix}
-              onClose={handleBack}
-              onSubmit={(text) => {
-                setJournalingText(text);
-                setShowJournalingModal(true);
-              }}
-            />
-            <JournalingSaveModal
-              visible={showJournalingModal}
-              onDismiss={() => setShowJournalingModal(false)}
-              onDelete={() => {
-                setJournalingText('');
-                setShowJournalingModal(false);
-              }}
-              onSave={async () => {
-                // Save journal entry to backend
-                if (journalingText.trim()) {
-                  await createEntry({
-                    text: journalingText,
-                    tags: ['managing_anxiety', `day_${currentDay}`],
-                    activityId: currentActivity?.id,
-                  }).catch(console.error);
+          <JournalingInput
+            question={journalingConfig?.question}
+            highlightedWord={journalingConfig?.highlightedWord}
+            suffix={journalingConfig?.suffix}
+            initialValue={journalingText}
+            onClose={handleBack}
+            onSubmit={async (text) => {
+              setJournalingText(text);
+              // Auto-save journal entry without showing modal
+              if (text.trim()) {
+                try {
+                  if (isEditingJournal && journalEntryId) {
+                    // Update existing entry
+                    await updateEntry({
+                      entryId: journalEntryId,
+                      text: text,
+                    });
+                  } else {
+                    // Create new entry
+                    const entry = await createEntry({
+                      text: text,
+                      tags: ["managing_anxiety", `day_${currentDay}`],
+                      activityId: currentActivity?.id,
+                    });
+                    setJournalEntryId(entry.id);
+                  }
+                } catch (error) {
+                  if (__DEV__)
+                    console.error("Failed to save journal entry:", error);
                 }
-                setShowJournalingModal(false);
-                setCurrentScreen('journalingComplete');
-              }}
-            />
-          </>
+              }
+              setCurrentScreen("journalingComplete");
+            }}
+          />
         );
 
-      case 'journalingComplete':
+      case "journalingComplete":
         return (
           <JournalingComplete
             userName={userName}
             quote={journalingConfig?.quote}
+            highlight={
+              journalingConfig?.quoteHighlight ||
+              journalingConfig?.highlightedWord
+            }
             onClose={() => {
-              handleExerciseComplete('journaling', { wordCount: journalingText.split(/\s+/).length });
-              setJournalingText('');
-              setCurrentScreen('home');
+              handleExerciseComplete("journaling", {
+                wordCount: journalingText.split(/\s+/).length,
+                journalEntryId: journalEntryId,
+              });
+              setJournalingText("");
+              setJournalEntryId(null);
+              setIsEditingJournal(false);
+              setCurrentScreen("home");
             }}
             onNextExercise={() => {
-              handleExerciseComplete('journaling', { wordCount: journalingText.split(/\s+/).length });
-              setJournalingText('');
-              setCurrentScreen('home');
+              handleExerciseComplete("journaling", {
+                wordCount: journalingText.split(/\s+/).length,
+                journalEntryId: journalEntryId,
+              });
+              setJournalingText("");
+              setJournalEntryId(null);
+              setIsEditingJournal(false);
+              setCurrentScreen("home");
             }}
           />
         );
 
-      case 'meditationStart':
+      case "meditationStart":
         return (
           <MeditationStart
             onBack={handleBack}
             onBegin={() => {
-              handleExerciseStart('meditation');
-              setCurrentScreen('meditationPlaying');
+              handleExerciseStart("meditation");
+              setCurrentScreen("meditationPlaying");
             }}
           />
         );
 
-      case 'meditationPlaying':
+      case "meditationPlaying":
+        // Extract category from meditation config
+        const meditationCategory =
+          meditationExercise?.meditation_config?.category || "breath_focus";
+        // Construct full audio URL from relative path (encode spaces in filename)
+        const audioUrl = meditationExercise?.media_url
+          ? `${supabaseUrl}${meditationExercise.media_url}`.replace(/ /g, "%20")
+          : null;
+        if (__DEV__) console.log("[MeditationPlaying] audioUrl:", audioUrl);
         return (
           <MeditationPlaying
-            title={meditationExercise?.title || "You're safe; go inwards"}
-            subtitle={meditationExercise?.description || 'Guided meditation'}
-            totalDuration={(meditationExercise?.duration_minutes || 5) * 60}
+            title={meditationExercise?.title || "Guided Meditation"}
+            subtitle={meditationExercise?.description || "Guided meditation"}
+            totalDuration={(meditationExercise?.duration_minutes || 3) * 60}
+            category={meditationCategory}
+            audioUrl={audioUrl}
             onBack={handleBack}
-            onComplete={() => setCurrentScreen('meditationComplete')}
+            onComplete={() => setCurrentScreen("meditationComplete")}
           />
         );
 
-      case 'meditationComplete':
+      case "meditationComplete":
         return (
           <MeditationComplete
             onNextExercise={() => {
-              handleExerciseComplete('meditation', { type: 'meditation' });
-              setCurrentScreen('home');
+              handleExerciseComplete("meditation", {
+                type: "meditation",
+                category:
+                  meditationExercise?.meditation_config?.category ||
+                  "breath_focus",
+                title: meditationExercise?.title,
+                durationMinutes: meditationExercise?.duration_minutes || 5,
+              });
+              setCurrentScreen("home");
             }}
             onBackToPlan={() => {
-              handleExerciseComplete('meditation', { type: 'meditation' });
-              setCurrentScreen('home');
+              handleExerciseComplete("meditation", {
+                type: "meditation",
+                category:
+                  meditationExercise?.meditation_config?.category ||
+                  "breath_focus",
+                durationMinutes: meditationExercise?.duration_minutes || 5,
+              });
+              setCurrentScreen("home");
             }}
           />
         );
 
-      case 'reframeStart':
+      case "reframeStart":
         return (
           <ReframeStart
             onBack={handleBack}
             onBegin={() => {
-              handleExerciseStart('reframe');
-              setReframeStep(1);
-              setReframeSense('see');
-              setReframeItems({ see: [], feel: [], hear: [], smell: [], taste: [] });
-              setCurrentScreen('reframeGroundingInput');
+              handleExerciseStart("reframe");
+              // Don't reset items - they're preserved within the day
+              // Items are reset on day change in the loadCompletedExercises effect
+              setCurrentScreen("reframeGroundingInput");
             }}
           />
         );
 
-      case 'reframeGroundingInput':
-        const senses: GroundingSense[] = ['see', 'feel', 'hear', 'smell', 'taste'];
-        const totalReframeSteps = 7; // 5 senses + 2 display steps
-        
-        const handleReframeSubmit = (items: string[]) => {
-          // Save items for current sense
-          if (reframeStep <= 5) {
-            setReframeItems(prev => ({
-              ...prev,
-              [reframeSense]: items,
-            }));
-          }
-          
-          if (reframeStep < 5) {
-            // Move to next sense (input mode)
-            const nextStep = reframeStep + 1;
-            setReframeStep(nextStep);
-            setReframeSense(senses[nextStep - 1]);
-          } else if (reframeStep === 5) {
-            // Move to display mode for first sense (see)
-            setReframeStep(6);
-            setReframeSense('see');
-          } else if (reframeStep === 6) {
-            // Move to display mode for second sense (feel) or complete
-            setReframeStep(7);
-            setReframeSense('feel');
-          } else {
-            // All steps complete
-            setCurrentScreen('reframeComplete');
-          }
-        };
-        
-        const handleReframeNext = () => {
-          if (reframeStep === 6) {
-            // Move to display mode for second sense (feel)
-            setReframeStep(7);
-            setReframeSense('feel');
-          } else {
-            // All steps complete
-            setCurrentScreen('reframeComplete');
-          }
-        };
-        
+      case "reframeGroundingInput":
         return (
           <ReframeGroundingInput
-            sense={reframeSense}
-            currentStep={reframeStep}
-            totalSteps={totalReframeSteps}
-            items={reframeStep > 5 ? reframeItems[reframeSense] : undefined}
-            displayMode={reframeStep > 5}
-            onClose={handleBack}
-            onSubmit={handleReframeSubmit}
-            onNext={reframeStep > 5 ? handleReframeNext : undefined}
+            onClose={() => setCurrentScreen("home")}
+            initialItems={reframeItems}
+            onItemsChange={setReframeItems}
+            onNextExercise={(items) => {
+              setReframeItems(items);
+              handleExerciseComplete("reframe", { groundingItems: items });
+              setCurrentScreen("home");
+            }}
+            onBackToPlan={(items) => {
+              setReframeItems(items);
+              handleExerciseComplete("reframe", { groundingItems: items });
+              setCurrentScreen("home");
+            }}
           />
         );
 
-      case 'reframeComplete':
+      case "reframeComplete":
         return (
           <ReframeComplete
             onClose={() => {
-              handleExerciseComplete('reframe', { groundingItems: reframeItems });
-              setCurrentScreen('home');
+              handleExerciseComplete("reframe", {
+                groundingItems: reframeItems,
+              });
+              setCurrentScreen("home");
             }}
             onNextExercise={() => {
-              handleExerciseComplete('reframe', { groundingItems: reframeItems });
-              setCurrentScreen('home');
+              handleExerciseComplete("reframe", {
+                groundingItems: reframeItems,
+              });
+              setCurrentScreen("home");
             }}
             onBackToPlan={() => {
-              handleExerciseComplete('reframe', { groundingItems: reframeItems });
-              setCurrentScreen('home');
+              handleExerciseComplete("reframe", {
+                groundingItems: reframeItems,
+              });
+              setCurrentScreen("home");
             }}
           />
         );
@@ -440,21 +561,21 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
             userName={userName}
             currentDay={currentDay}
             totalDays={totalDays}
-            completedCount={completedCount}
+            completedCount={todayCompletedCount}
             onBack={handleBack}
             onExercisePress={(exercise) => {
               switch (exercise) {
-                case 'breathing':
-                  setCurrentScreen('breathingStart');
+                case "breathing":
+                  setCurrentScreen("breathingStart");
                   break;
-                case 'journalling':
-                  setCurrentScreen('journalingStart');
+                case "journalling":
+                  setCurrentScreen("journalingStart");
                   break;
-                case 'meditation':
-                  setCurrentScreen('meditationStart');
+                case "meditation":
+                  setCurrentScreen("meditationStart");
                   break;
-                case 'reframe':
-                  setCurrentScreen('reframeStart');
+                case "reframe":
+                  setCurrentScreen("reframeStart");
                   break;
               }
             }}
@@ -464,7 +585,18 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     }
   };
 
-  return renderScreen();
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.product.black }}>
+      <Animated.View
+        key={currentScreen}
+        entering={FadeIn.duration(200)}
+        exiting={FadeOut.duration(150)}
+        style={{ flex: 1 }}
+      >
+        {renderScreen()}
+      </Animated.View>
+    </View>
+  );
 };
 
 export default ManagingAnxietyFlow;

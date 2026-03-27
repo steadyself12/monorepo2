@@ -14,6 +14,16 @@
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
       }
-    }
+    },
+    "plugins": [
+      [
+        "@sentry/react-native/expo",
+        {
+          "url": "https://sentry.io/",
+          "project": "steadyself-prod",
+          "organization": "steadyself"
+        }
+      ]
+    ]
   }
 }

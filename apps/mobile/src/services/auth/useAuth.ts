@@ -3,8 +3,8 @@
  *
  * React hook for authentication state and methods.
  */
-import { useState, useEffect, useCallback } from 'react';
-import { authService } from './authService';
+import { useState, useEffect, useCallback } from "react";
+import { authService } from "./authService";
 import {
   AuthState,
   SignUpData,
@@ -13,7 +13,7 @@ import {
   SignInResult,
   AuthProvider,
   INITIAL_AUTH_STATE,
-} from './types';
+} from "./types";
 
 export interface UseAuthReturn {
   // State
@@ -25,10 +25,19 @@ export interface UseAuthReturn {
   // Methods
   signUpWithEmail: (data: SignUpData) => Promise<SignUpResult>;
   signInWithEmail: (data: SignInData) => Promise<SignInResult>;
-  signInWithOAuth: (provider: Exclude<AuthProvider, 'email'>) => Promise<SignInResult>;
+  signInWithOAuth: (
+    provider: Exclude<AuthProvider, "email">,
+  ) => Promise<SignInResult>;
   signOut: () => Promise<void>;
-  sendPasswordResetEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
-  resendVerificationEmail: (email: string) => Promise<{ success: boolean; error?: string }>;
+  sendPasswordResetEmail: (
+    email: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  resendVerificationEmail: (
+    email: string,
+  ) => Promise<{ success: boolean; error?: string }>;
+  updatePassword: (
+    newPassword: string,
+  ) => Promise<{ success: boolean; error?: string }>;
   clearError: () => void;
 }
 
@@ -45,21 +54,27 @@ export function useAuth(): UseAuthReturn {
   }, []);
 
   // Sign up with email
-  const signUpWithEmail = useCallback(async (data: SignUpData): Promise<SignUpResult> => {
-    return authService.signUpWithEmail(data);
-  }, []);
+  const signUpWithEmail = useCallback(
+    async (data: SignUpData): Promise<SignUpResult> => {
+      return authService.signUpWithEmail(data);
+    },
+    [],
+  );
 
   // Sign in with email
-  const signInWithEmail = useCallback(async (data: SignInData): Promise<SignInResult> => {
-    return authService.signInWithEmail(data);
-  }, []);
+  const signInWithEmail = useCallback(
+    async (data: SignInData): Promise<SignInResult> => {
+      return authService.signInWithEmail(data);
+    },
+    [],
+  );
 
   // Sign in with OAuth
   const signInWithOAuth = useCallback(
-    async (provider: Exclude<AuthProvider, 'email'>): Promise<SignInResult> => {
+    async (provider: Exclude<AuthProvider, "email">): Promise<SignInResult> => {
       return authService.signInWithOAuth(provider);
     },
-    []
+    [],
   );
 
   // Sign out
@@ -72,7 +87,7 @@ export function useAuth(): UseAuthReturn {
     async (email: string): Promise<{ success: boolean; error?: string }> => {
       return authService.sendPasswordResetEmail(email);
     },
-    []
+    [],
   );
 
   // Resend verification email
@@ -80,7 +95,17 @@ export function useAuth(): UseAuthReturn {
     async (email: string): Promise<{ success: boolean; error?: string }> => {
       return authService.resendVerificationEmail(email);
     },
-    []
+    [],
+  );
+
+  // Update password (for password reset flow)
+  const updatePassword = useCallback(
+    async (
+      newPassword: string,
+    ): Promise<{ success: boolean; error?: string }> => {
+      return authService.updatePassword(newPassword);
+    },
+    [],
   );
 
   // Clear error
@@ -91,7 +116,7 @@ export function useAuth(): UseAuthReturn {
   return {
     // State
     state,
-    isAuthenticated: state.status === 'authenticated',
+    isAuthenticated: state.status === "authenticated",
     isLoading: state.isLoading,
     error: state.error,
 
@@ -102,6 +127,7 @@ export function useAuth(): UseAuthReturn {
     signOut,
     sendPasswordResetEmail,
     resendVerificationEmail,
+    updatePassword,
     clearError,
   };
 }

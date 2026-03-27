@@ -4,8 +4,8 @@
  * Account management screen for users signed in via email
  * Based on Figma design: node 92-1645
  */
-import React from 'react';
-import { TouchableOpacity, ScrollView } from 'react-native';
+import React from "react";
+import { TouchableOpacity, ScrollView, ActivityIndicator } from "react-native";
 import {
   Screen,
   HomeIndicator,
@@ -16,8 +16,8 @@ import {
   colors,
   ArrowLeftIcon,
   ChevronRightIcon,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
 
 // ============================================
 // TYPES
@@ -35,6 +35,8 @@ export interface ManageAccountEmailProps {
   onChangePassword?: () => void;
   /** Called when delete account is pressed */
   onDeleteAccount?: () => void;
+  /** Whether password change request is in progress */
+  isChangingPassword?: boolean;
 }
 
 // ============================================
@@ -45,11 +47,23 @@ interface InfoRowProps {
   value?: string;
   onPress?: () => void;
   showChevron?: boolean;
+  isLoading?: boolean;
 }
 
-const InfoRow: React.FC<InfoRowProps> = ({ label, value, onPress, showChevron }) => {
+const InfoRow: React.FC<InfoRowProps> = ({
+  label,
+  value,
+  onPress,
+  showChevron,
+  isLoading,
+}) => {
   const content = (
-    <Row align="center" justify="space-between" py="sm" style={{ width: '100%' }}>
+    <Row
+      align="center"
+      justify="space-between"
+      py="sm"
+      style={{ width: "100%" }}
+    >
       <Flex>
         <Typography variant="body-semibold">{label}</Typography>
         {value && (
@@ -58,7 +72,13 @@ const InfoRow: React.FC<InfoRowProps> = ({ label, value, onPress, showChevron })
           </Typography>
         )}
       </Flex>
-      {showChevron && (
+      {isLoading ? (
+        <ActivityIndicator
+          size="small"
+          color={colors.text.primary}
+          style={{ marginRight: 12 }}
+        />
+      ) : showChevron ? (
         <IconButton
           icon={<ChevronRightIcon size={24} color={colors.text.primary} />}
           variant="ghost"
@@ -66,13 +86,17 @@ const InfoRow: React.FC<InfoRowProps> = ({ label, value, onPress, showChevron })
           onPress={onPress}
           accessibilityLabel={`Edit ${label}`}
         />
-      )}
+      ) : null}
     </Row>
   );
 
-  if (onPress && showChevron) {
+  if (onPress && showChevron && !isLoading) {
     return (
-      <TouchableOpacity onPress={onPress} activeOpacity={0.7} style={{ width: '100%' }}>
+      <TouchableOpacity
+        onPress={onPress}
+        activeOpacity={0.7}
+        style={{ width: "100%" }}
+      >
         {content}
       </TouchableOpacity>
     );
@@ -85,12 +109,13 @@ const InfoRow: React.FC<InfoRowProps> = ({ label, value, onPress, showChevron })
 // MANAGE ACCOUNT EMAIL SCREEN
 // ============================================
 export const ManageAccountEmail: React.FC<ManageAccountEmailProps> = ({
-  fullName = 'User',
-  email = 'user@example.com',
+  fullName = "User",
+  email = "user@example.com",
   onBack,
   onEditName,
   onChangePassword,
   onDeleteAccount,
+  isChangingPassword = false,
 }) => {
   return (
     <Screen>
@@ -130,6 +155,7 @@ export const ManageAccountEmail: React.FC<ManageAccountEmailProps> = ({
               label="Change password"
               onPress={onChangePassword}
               showChevron
+              isLoading={isChangingPassword}
             />
           </Flex>
         </Box>
@@ -142,8 +168,8 @@ export const ManageAccountEmail: React.FC<ManageAccountEmailProps> = ({
           activeOpacity={0.7}
           style={{
             paddingVertical: 18,
-            alignItems: 'center',
-            justifyContent: 'center',
+            alignItems: "center",
+            justifyContent: "center",
           }}
         >
           <Typography

@@ -4,7 +4,7 @@
  * Bottom sheet component for modal content
  * Based on Figma design specifications
  */
-import React from 'react';
+import React from "react";
 import {
   View,
   StyleSheet,
@@ -14,17 +14,17 @@ import {
   ViewStyle,
   KeyboardAvoidingView,
   Platform,
-} from 'react-native';
-import { colors } from '../primitives/colors';
-import { radius } from '../primitives/radius';
-import { spacing } from '../primitives/spacing';
-import { IconButton } from './IconButton';
-import { ArrowLeftIcon } from '../primitives';
+} from "react-native";
+import { colors } from "../primitives/colors";
+import { radius } from "../primitives/radius";
+import { spacing } from "../primitives/spacing";
+import { IconButton } from "./IconButton";
+import { ArrowLeftIcon } from "../primitives";
 
 // ============================================
 // BOTTOM SHEET TYPES
 // ============================================
-export type BottomSheetVariant = 'light' | 'dark';
+export type BottomSheetVariant = "light" | "dark";
 
 export interface BottomSheetProps {
   /** Whether the bottom sheet is visible */
@@ -54,19 +54,22 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
   visible,
   onClose,
   children,
-  variant = 'light',
+  variant = "light",
   showBackButton = true,
   onBackPress,
   showHandle = false,
   style,
   testID,
 }) => {
-  const isLight = variant === 'light';
+  const isLight = variant === "light";
 
   const containerStyle: ViewStyle = {
-    backgroundColor: isLight ? colors.product.white : colors.product.darkSurface,
+    backgroundColor: isLight
+      ? colors.product.white
+      : colors.product.darkSurface,
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
+    paddingTop: spacing.md,
     paddingHorizontal: spacing.default,
     paddingBottom: spacing.xl, // Extra padding for home indicator
   };
@@ -91,7 +94,7 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
         <View style={styles.overlay}>
           <TouchableWithoutFeedback>
             <KeyboardAvoidingView
-              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+              behavior={Platform.OS === "ios" ? "padding" : "height"}
               style={styles.keyboardView}
             >
               <View style={[containerStyle, style]}>
@@ -115,15 +118,19 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
                 {showBackButton && (
                   <View style={styles.header}>
                     <IconButton
-                      icon={<ArrowLeftIcon />}
+                      icon={
+                        <ArrowLeftIcon
+                          color={
+                            isLight
+                              ? colors.product.black
+                              : colors.product.white
+                          }
+                        />
+                      }
                       variant="ghost"
                       size="medium"
                       onPress={handleBackPress}
                       accessibilityLabel="Go back"
-                      style={{
-                        // Override ghost default colors for light variant
-                        opacity: 1,
-                      }}
                     />
                   </View>
                 )}
@@ -159,14 +166,14 @@ export const BottomSheet: React.FC<BottomSheetProps> = ({
 const styles = StyleSheet.create({
   overlay: {
     flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.5)',
-    justifyContent: 'flex-end',
+    backgroundColor: "rgba(0, 0, 0, 0.5)",
+    justifyContent: "flex-end",
   },
   keyboardView: {
-    justifyContent: 'flex-end',
+    justifyContent: "flex-end",
   },
   handleContainer: {
-    alignItems: 'center',
+    alignItems: "center",
     paddingTop: spacing.sm,
     paddingBottom: spacing.xs,
   },
@@ -176,15 +183,14 @@ const styles = StyleSheet.create({
     borderRadius: 2,
   },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingVertical: spacing.xxs,
+    flexDirection: "row",
+    alignItems: "center",
   },
   content: {
-    paddingTop: spacing.sm,
+    // No top padding - content starts right after header
   },
   homeIndicator: {
-    alignItems: 'center',
+    alignItems: "center",
     paddingTop: spacing.lg,
     paddingBottom: spacing.xs,
   },

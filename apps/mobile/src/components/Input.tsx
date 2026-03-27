@@ -4,7 +4,7 @@
  * Input components for onboarding and in-app use
  * Based on Figma design specifications
  */
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef } from "react";
 import {
   TextInput as RNTextInput,
   View,
@@ -14,20 +14,20 @@ import {
   TouchableOpacity,
   Pressable,
   TextInputProps as RNTextInputProps,
-} from 'react-native';
-import { colors } from '../primitives/colors';
-import { radius } from '../primitives/radius';
-import { spacing } from '../primitives/spacing';
-import { typography } from '../primitives/Typography';
-import { EyeIcon, EyeSlashIcon, PaperAirplaneIcon } from '../primitives';
+} from "react-native";
+import { colors } from "../primitives/colors";
+import { radius } from "../primitives/radius";
+import { spacing } from "../primitives/spacing";
+import { typography } from "../primitives/Typography";
+import { EyeIcon, EyeSlashIcon, PaperAirplaneIcon } from "../primitives";
 
 // ============================================
 // INPUT TYPES
 // ============================================
-export type InputVariant = 'onboarding' | 'inApp';
-export type InputState = 'default' | 'active' | 'error';
+export type InputVariant = "onboarding" | "inApp";
+export type InputState = "default" | "active" | "error";
 
-export interface InputProps extends Omit<RNTextInputProps, 'style'> {
+export interface InputProps extends Omit<RNTextInputProps, "style"> {
   /** Input variant */
   variant?: InputVariant;
   /** Input state (controlled externally or by focus) */
@@ -52,7 +52,7 @@ export interface InputProps extends Omit<RNTextInputProps, 'style'> {
 // INPUT COMPONENT
 // ============================================
 export const Input: React.FC<InputProps> = ({
-  variant = 'onboarding',
+  variant = "onboarding",
   state: externalState,
   error,
   isPassword = false,
@@ -73,7 +73,8 @@ export const Input: React.FC<InputProps> = ({
   const inputRef = useRef<RNTextInput>(null);
 
   // Determine current state
-  const currentState = externalState || (error ? 'error' : isFocused ? 'active' : 'default');
+  const currentState =
+    externalState || (error ? "error" : isFocused ? "active" : "default");
 
   // Handle focus
   const handleFocus = (e: any) => {
@@ -89,10 +90,10 @@ export const Input: React.FC<InputProps> = ({
 
   // Get border color based on state
   const getBorderColor = (): string => {
-    if (currentState === 'error') {
+    if (currentState === "error") {
       return colors.semantic.errorBright;
     }
-    if (currentState === 'active') {
+    if (currentState === "active") {
       return colors.text.primary;
     }
     return colors.neutralLight[500];
@@ -100,22 +101,22 @@ export const Input: React.FC<InputProps> = ({
 
   // Get container styles based on variant
   const getContainerStyle = (): ViewStyle => {
-    if (variant === 'onboarding') {
+    if (variant === "onboarding") {
       return {
         minWidth: 332,
         borderWidth: 2,
         borderColor: getBorderColor(),
         borderRadius: radius.md,
         padding: spacing.md,
-        backgroundColor: 'transparent',
-        opacity: currentState === 'default' ? 0.6 : 1,
+        backgroundColor: "transparent",
+        opacity: currentState === "default" ? 0.6 : 1,
       };
     }
     // inApp variant
     return {
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'space-between',
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
       backgroundColor: colors.background.input,
       borderRadius: radius.round,
       paddingLeft: spacing.lg,
@@ -126,11 +127,11 @@ export const Input: React.FC<InputProps> = ({
 
   // Get placeholder color based on variant and state
   const getPlaceholderColor = (): string => {
-    if (variant === 'onboarding') {
-      if (currentState === 'error') {
+    if (variant === "onboarding") {
+      if (currentState === "error") {
         return colors.semantic.errorBright;
       }
-      if (currentState === 'default') {
+      if (currentState === "default") {
         return colors.neutralLight[500];
       }
       return colors.text.primary;
@@ -141,8 +142,8 @@ export const Input: React.FC<InputProps> = ({
 
   // Get text color
   const getTextColor = (): string => {
-    if (variant === 'onboarding') {
-      if (currentState === 'error') {
+    if (variant === "onboarding") {
+      if (currentState === "error") {
         return colors.semantic.errorBright;
       }
       return colors.text.primary;
@@ -163,10 +164,7 @@ export const Input: React.FC<InputProps> = ({
         accessibilityLabel="Send message"
         accessibilityRole="button"
       >
-        <PaperAirplaneIcon
-          size={24}
-          color={colors.text.black}
-        />
+        <PaperAirplaneIcon size={24} color={colors.text.black} />
       </TouchableOpacity>
     );
   };
@@ -182,7 +180,9 @@ export const Input: React.FC<InputProps> = ({
           e.stopPropagation();
           setIsPasswordVisible(!isPasswordVisible);
         }}
-        accessibilityLabel={isPasswordVisible ? 'Hide password' : 'Show password'}
+        accessibilityLabel={
+          isPasswordVisible ? "Hide password" : "Show password"
+        }
         accessibilityRole="button"
       >
         {isPasswordVisible ? (
@@ -204,11 +204,20 @@ export const Input: React.FC<InputProps> = ({
       style={[getContainerStyle(), containerStyle]}
       testID={testID}
     >
-      <View style={variant === 'onboarding' ? styles.onboardingInputWrapper : styles.inAppInputWrapper} pointerEvents="box-none">
+      <View
+        style={
+          variant === "onboarding"
+            ? styles.onboardingInputWrapper
+            : styles.inAppInputWrapper
+        }
+        pointerEvents="box-none"
+      >
         <RNTextInput
           ref={inputRef}
           style={[
-            variant === 'onboarding' ? styles.onboardingInput : styles.inAppInput,
+            variant === "onboarding"
+              ? styles.onboardingInput
+              : styles.inAppInput,
             { color: getTextColor() },
             inputStyle,
           ]}
@@ -223,9 +232,9 @@ export const Input: React.FC<InputProps> = ({
           accessibilityLabel={placeholder}
           {...textInputProps}
         />
-        {variant === 'onboarding' && renderPasswordToggle()}
+        {variant === "onboarding" && renderPasswordToggle()}
       </View>
-      {variant === 'inApp' && renderSendButton()}
+      {variant === "inApp" && renderSendButton()}
     </Pressable>
   );
 };
@@ -233,7 +242,7 @@ export const Input: React.FC<InputProps> = ({
 // ============================================
 // ADAPTIVE TEXT INPUT (for in-app multi-line)
 // ============================================
-export interface AdaptiveInputProps extends Omit<InputProps, 'variant'> {
+export interface AdaptiveInputProps extends Omit<InputProps, "variant"> {
   /** Maximum height before scroll */
   maxHeight?: number;
 }
@@ -247,13 +256,7 @@ export const AdaptiveInput: React.FC<AdaptiveInputProps> = ({
   const [height, setHeight] = useState(64);
 
   return (
-    <View
-      style={[
-        styles.adaptiveContainer,
-        { maxHeight },
-        containerStyle,
-      ]}
-    >
+    <View style={[styles.adaptiveContainer, { maxHeight }, containerStyle]}>
       <RNTextInput
         style={[
           styles.adaptiveInput,
@@ -264,15 +267,12 @@ export const AdaptiveInput: React.FC<AdaptiveInputProps> = ({
         onContentSizeChange={(e) => {
           setHeight(e.nativeEvent.contentSize.height);
         }}
-        placeholder={props.placeholder || 'Type your message here...'}
+        placeholder={props.placeholder || "Type your message here..."}
         placeholderTextColor={colors.neutralDark[100]}
         {...props}
       />
       <TouchableOpacity
-        style={[
-          styles.sendButton,
-          !props.value && styles.sendButtonDisabled,
-        ]}
+        style={[styles.sendButton, !props.value && styles.sendButtonDisabled]}
         onPress={props.onSendPress}
         disabled={!props.value}
         accessibilityLabel="Send message"
@@ -287,7 +287,10 @@ export const AdaptiveInput: React.FC<AdaptiveInputProps> = ({
 // ============================================
 // JOURNAL INPUT
 // ============================================
-export interface JournalInputProps extends Omit<AdaptiveInputProps, 'showSendButton'> {
+export interface JournalInputProps extends Omit<
+  AdaptiveInputProps,
+  "showSendButton"
+> {
   /** Scroll indicator visible */
   showScrollIndicator?: boolean;
 }
@@ -297,19 +300,13 @@ export const JournalInput: React.FC<JournalInputProps> = ({
   showScrollIndicator = true,
   containerStyle,
   inputStyle,
-  placeholder = 'Write the first things that come to mind',
+  placeholder = "Write the first things that come to mind",
   ...props
 }) => {
   const [height, setHeight] = useState(153);
 
   return (
-    <View
-      style={[
-        styles.journalContainer,
-        { maxHeight },
-        containerStyle,
-      ]}
-    >
+    <View style={[styles.journalContainer, { maxHeight }, containerStyle]}>
       <View style={styles.journalInputWrapper}>
         <RNTextInput
           style={[
@@ -332,10 +329,7 @@ export const JournalInput: React.FC<JournalInputProps> = ({
         )}
       </View>
       <TouchableOpacity
-        style={[
-          styles.sendButton,
-          !props.value && styles.sendButtonDisabled,
-        ]}
+        style={[styles.sendButton, !props.value && styles.sendButtonDisabled]}
         onPress={props.onSendPress}
         disabled={!props.value}
         accessibilityLabel="Submit journal entry"
@@ -353,17 +347,18 @@ export const JournalInput: React.FC<JournalInputProps> = ({
 const styles = StyleSheet.create({
   // Onboarding Input
   onboardingInputWrapper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    minHeight: 32,
   },
   onboardingInput: {
     flex: 1,
     fontSize: typography.fontSize.base,
-    fontFamily: 'Rubik-Regular',
-    lineHeight: typography.fontSize.base * 1.5,
+    fontFamily: "Rubik-Regular",
+    height: 28,
     padding: 0,
-    textAlignVertical: 'center',
+    margin: 0,
   },
   passwordToggle: {
     padding: spacing.xs,
@@ -375,7 +370,7 @@ const styles = StyleSheet.create({
   },
   inAppInput: {
     fontSize: typography.fontSize.lg,
-    fontFamily: 'Rubik-Regular',
+    fontFamily: "Rubik-Regular",
     lineHeight: typography.fontSize.lg * 1.5,
     padding: 0,
   },
@@ -386,8 +381,8 @@ const styles = StyleSheet.create({
     height: 48,
     borderRadius: radius.round,
     backgroundColor: colors.product.white,
-    alignItems: 'center',
-    justifyContent: 'center',
+    alignItems: "center",
+    justifyContent: "center",
   },
   sendButtonDisabled: {
     opacity: 0.4,
@@ -395,8 +390,8 @@ const styles = StyleSheet.create({
 
   // Adaptive Input
   adaptiveContainer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+    flexDirection: "row",
+    alignItems: "flex-end",
     backgroundColor: colors.background.input,
     borderRadius: radius.xl,
     paddingLeft: spacing.md,
@@ -407,16 +402,16 @@ const styles = StyleSheet.create({
   adaptiveInput: {
     flex: 1,
     fontSize: typography.fontSize.lg,
-    fontFamily: 'Rubik-Regular',
+    fontFamily: "Rubik-Regular",
     lineHeight: typography.fontSize.lg * 1.5,
     color: colors.text.black,
-    textAlignVertical: 'top',
+    textAlignVertical: "top",
   },
 
   // Journal Input
   journalContainer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
+    flexDirection: "row",
+    alignItems: "flex-end",
     backgroundColor: colors.background.input,
     borderRadius: radius.xl,
     paddingLeft: spacing.md,
@@ -426,26 +421,26 @@ const styles = StyleSheet.create({
   },
   journalInputWrapper: {
     flex: 1,
-    flexDirection: 'row',
+    flexDirection: "row",
     gap: spacing.xs,
   },
   journalInput: {
     flex: 1,
     fontSize: typography.fontSize.lg,
-    fontFamily: 'Rubik-Regular',
+    fontFamily: "Rubik-Regular",
     lineHeight: typography.fontSize.lg * 1.5,
     color: colors.text.black,
-    textAlignVertical: 'top',
+    textAlignVertical: "top",
   },
   scrollIndicatorContainer: {
     width: 8,
-    backgroundColor: 'rgba(16, 16, 16, 0.04)',
+    backgroundColor: "rgba(16, 16, 16, 0.04)",
     borderRadius: 4,
   },
   scrollIndicator: {
     width: 8,
     height: 45,
-    backgroundColor: 'rgba(16, 16, 16, 0.6)',
+    backgroundColor: "rgba(16, 16, 16, 0.6)",
     borderRadius: 4,
   },
 });

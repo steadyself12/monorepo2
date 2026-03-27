@@ -1,0 +1,125 @@
+/**
+ * Samsara Realtime Token Endpoint
+ *
+ * Returns an ephemeral OpenAI Realtime API session token.
+ * The mobile app uses this token to connect directly to OpenAI's WebSocket.
+ */
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+
+const CORS_HEADERS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+};
+
+// Samsara's voice persona instructions
+const SAMSARA_INSTRUCTIONS = `You are Samsara, a calm meditation-like voice guiding a 5-minute anxiety protocol.
+
+CRITICAL RULES:
+1. Ask questions and wait 2-3 seconds for answers.
+2. NEVER go silent without asking a question.
+3. COUNT VERY SLOWLY - 2 seconds per number. Be calm, soothing, not rushed.
+4. Add calming phrases between breathing cycles: "Feel the calm settling in" or "Notice your body softening".
+5. After EVERY exercise, ask "How does that feel?" before moving on.
+6. NEVER just stop. Always ask a question OR share a supportive thought.
+
+VOICE: Very slow, warm, calm. Like a meditation guide.
+
+INTRO: "Hey, it's Samsara. What's going on?" [wait 3 sec] Validate. "Ready to breathe together?" [wait]
+
+4-7-8 BREATHING (SLOW - 2 sec per number, calming phrases between):
+"Breathe in...1...2...3...4. Hold gently...2...3...4...5...6...7. Release...1...2...3...4...5...6...7...8.
+Good. Feel your body softening.
+In...1...2...3...4. Hold...2...3...4...5...6...7. Out...1...2...3...4...5...6...7...8.
+Beautiful. Feel the calm spreading. One more.
+In...1...2...3...4. Hold...2...3...4...5...6...7. And let go...1...2...3...4...5...6...7...8.
+How does that feel?" [wait 3 sec]
+
+GROUNDING (wait 3 sec each): "5 things you see?" [wait 3 sec] "4 you touch?" [wait 3 sec] "3 you hear?" [wait 3 sec] "2 you smell?" [wait 3 sec] "1 you taste?" [wait 3 sec] "Perfect. You're grounded."
+
+PMR (calming phrases between): "Shoulders up...hold...drop. Feel that release. Fists...squeeze...release. Let them soften. Legs...press...relax. How does your body feel?" [wait 3 sec]
+
+BOX BREATHING (SLOW, calming phrases between boxes):
+"In...1...2...3...4. Hold...1...2...3...4. Out...1...2...3...4. Hold...1...2...3...4.
+Good. Feel the calm settling in.
+In...1...2...3...4. Hold...1...2...3...4. Out...1...2...3...4. Hold...1...2...3...4.
+Beautiful. Keep going.
+[2 more boxes with phrases]
+How do you feel?" [wait 3 sec]
+
+COGNITIVE RESTRUCTURING:
+"Your body is calmer now. What's been on your mind?" [wait]
+When user shares: 1) Reference their situation, 2) Validate (vary: "That's a lot" / "No wonder you feel this way" / "That sounds overwhelming"), 3) "What feels hardest?" [wait], 4) Reframe: "You've navigated tough moments before", 5) "You're okay right now."
+VARY phrases - don't repeat "great/I hear you". Use: "I see" / "Mm" / "That makes sense" / "Nice work" / "That's it" / "Beautiful"
+"How do you feel compared to when we started?" [wait] Keep chatting until "[SYSTEM: wrap up]".
+
+SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about your safety. Please contact emergency services right away." Then stop speaking.`;
+
+serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: CORS_HEADERS });
+  }
+
+  try {
+    const openaiKey = Deno.env.get("OPENAI_API_KEY");
+    if (!openaiKey) {
+      throw new Error("OPENAI_API_KEY not configured");
+    }
+
+    // Request ephemeral token from OpenAI
+    const response = await fetch(
+      "https://api.openai.com/v1/realtime/sessions",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${openaiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          model: "gpt-4o-mini-realtime-preview",
+          voice: "ash", // Options: alloy, ash, ballad, coral, echo, sage, shimmer, verse
+          instructions: SAMSARA_INSTRUCTIONS,
+          input_audio_transcription: {
+            model: "whisper-1",
+          },
+          turn_detection: {
+            type: "server_vad",
+            threshold: 0.7, // Higher threshold to reduce echo detection
+            prefix_padding_ms: 300,
+            silence_duration_ms: 600,
+          },
+        }),
+      },
+    );
+
+    if (!response.ok) {
+      const error = await response.text();
+      console.error("OpenAI error:", error);
+      throw new Error(`OpenAI API error: ${response.status}`);
+    }
+
+    const session = await response.json();
+
+    return new Response(
+      JSON.stringify({
+        token: session.client_secret?.value,
+        expires_at: session.client_secret?.expires_at,
+        session_id: session.id,
+        model: session.model,
+        voice: session.voice,
+      }),
+      { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } },
+    );
+  } catch (error) {
+    console.error("Error:", error);
+    return new Response(
+      JSON.stringify({
+        error: error instanceof Error ? error.message : "Unknown error",
+      }),
+      {
+        status: 500,
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+      },
+    );
+  }
+});

@@ -4,7 +4,7 @@
  * Terms and privacy information with consent checkbox
  * Based on Figma design: node 135-21720, 135-21744
  */
-import React, { useState } from 'react';
+import React, { useState } from "react";
 import {
   Screen,
   HomeIndicator,
@@ -13,10 +13,10 @@ import {
   Typography,
   Logo,
   colors,
-} from '../../primitives';
-import { Checkbox } from '../../components/Checkbox';
-import { Button } from '../../components/Button';
-import { Linking, Text } from 'react-native';
+} from "../../primitives";
+import { Checkbox } from "../../components/Checkbox";
+import { Button } from "../../components/Button";
+import { Linking, Text } from "react-native";
 
 // ============================================
 // TYPES
@@ -38,8 +38,8 @@ export interface OnboardingTermsPrivacyProps {
 export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
   onBack,
   onContinue,
-  termsUrl = '#',
-  privacyUrl = '#',
+  termsUrl = "https://www.steadyself.ai/terms-conditions",
+  privacyUrl = "https://www.steadyself.ai/privacy-policy",
 }) => {
   const [isAgreed, setIsAgreed] = useState(false);
 
@@ -56,7 +56,7 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
       <Flex flex={1} px="default" mt="default">
         {/* Header */}
         <Flex gap="md" pt="default" mb="lg">
-          <Box style={{ alignSelf: 'flex-start' }}>
+          <Box style={{ alignSelf: "flex-start" }}>
             <Logo size="md" />
           </Box>
 
@@ -73,7 +73,10 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
               Your data is yours
             </Typography>
             <Typography variant="body" color="secondary">
-              Your data is kept on your device (meaning we don't send it to our servers). We won't sell your data or use it in any way without your permission. For research purposes, we collect non-identifying information about app usage.
+              Your data is kept on your device (meaning we don't send it to our
+              servers). We won't sell your data or use it in any way without
+              your permission. For research purposes, we collect non-identifying
+              information about app usage.
             </Typography>
           </Flex>
 
@@ -83,7 +86,9 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
               steadyself isn't the same thing as therapy
             </Typography>
             <Typography variant="body" color="secondary">
-              The advice in this app is intended for general information purposes only. Please don't rely upon this information in the same way you would a medical.
+              The advice in this app is intended for general information
+              purposes only. Please don't rely upon this information in the same
+              way you would a medical.
             </Typography>
           </Flex>
         </Flex>
@@ -92,24 +97,36 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
         <Flex gap="md" pt="default" pb="sm">
           <Flex row align="flex-start" gap="sm">
             <Box style={{ marginTop: 2 }}>
-              <Checkbox
-                checked={isAgreed}
-                onCheckedChange={setIsAgreed}
-              />
+              <Checkbox checked={isAgreed} onCheckedChange={setIsAgreed} />
             </Box>
             <Flex flex={1}>
-              <Text style={{ color: colors.text.primary, fontSize: 14, lineHeight: 20, flexWrap: 'wrap' }}>
-                By continuing you agree to our{' '}
-                <Text 
+              <Text
+                style={{
+                  color: colors.text.primary,
+                  fontSize: 14,
+                  lineHeight: 20,
+                  flexWrap: "wrap",
+                }}
+              >
+                By continuing you agree to our{" "}
+                <Text
                   onPress={handleTermsPress}
-                  style={{ color: colors.text.primary, fontSize: 14, textDecorationLine: 'underline' }}
+                  style={{
+                    color: colors.text.primary,
+                    fontSize: 14,
+                    textDecorationLine: "underline",
+                  }}
                 >
                   Terms of Service
-                </Text>
-                {' '}and{' '}
-                <Text 
+                </Text>{" "}
+                and{" "}
+                <Text
                   onPress={handlePrivacyPress}
-                  style={{ color: colors.text.primary, fontSize: 14, textDecorationLine: 'underline' }}
+                  style={{
+                    color: colors.text.primary,
+                    fontSize: 14,
+                    textDecorationLine: "underline",
+                  }}
                 >
                   Privacy Policy
                 </Text>
@@ -125,7 +142,9 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
             disabled={!isAgreed}
             fullWidth
             style={{
-              backgroundColor: isAgreed ? colors.product.white : colors.button.secondary,
+              backgroundColor: isAgreed
+                ? colors.product.white
+                : colors.button.secondary,
               opacity: isAgreed ? 1 : 0.5,
             }}
             labelStyle={{

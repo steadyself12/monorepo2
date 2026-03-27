@@ -2,10 +2,9 @@
  * Settings - Notifications Settings
  *
  * Screen for managing notification preferences
- * Based on Figma design: node 92-1562
  */
-import React, { useState } from 'react';
-import { Switch, TouchableOpacity, ScrollView, View } from 'react-native';
+import React, { useState, useEffect } from "react";
+import { Switch, ScrollView, Alert, View } from "react-native";
 import {
   Screen,
   HomeIndicator,
@@ -14,21 +13,19 @@ import {
   Box,
   Typography,
   colors,
-  spacing,
   ArrowLeftIcon,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import {
+  scheduleNotifications,
+  checkPermissions,
+  requestPermissions,
+  NotificationPreferences,
+} from "../../services/notifications";
 
 // ============================================
 // TYPES
 // ============================================
-export interface NotificationPreferences {
-  dailyCheckIns: boolean;
-  groundingPrompts: boolean;
-  mySteadyPlan: boolean;
-  alertTime: string;
-}
-
 export interface NotificationsSettingsProps {
   /** Initial notification preferences */
   preferences?: NotificationPreferences;
@@ -36,8 +33,6 @@ export interface NotificationsSettingsProps {
   onBack?: () => void;
   /** Called when preferences change */
   onPreferencesChange?: (preferences: NotificationPreferences) => void;
-  /** Called when alert time is pressed */
-  onAlertTimePress?: () => void;
 }
 
 // ============================================
@@ -85,24 +80,52 @@ export const NotificationsSettings: React.FC<NotificationsSettingsProps> = ({
   preferences: initialPreferences,
   onBack,
   onPreferencesChange,
-  onAlertTimePress,
 }) => {
   const [preferences, setPreferences] = useState<NotificationPreferences>(
     initialPreferences || {
       dailyCheckIns: true,
       groundingPrompts: true,
       mySteadyPlan: true,
-      alertTime: '9:00am',
-    }
+    },
   );
+  const [hasPermission, setHasPermission] = useState<boolean | null>(null);
 
-  const updatePreference = (
+  // Check notification permissions on mount
+  useEffect(() => {
+    checkPermissions().then(setHasPermission);
+  }, []);
+
+  const updatePreference = async (
     key: keyof NotificationPreferences,
-    value: boolean | string
+    value: boolean,
   ) => {
     const newPreferences = { ...preferences, [key]: value };
+
+    // If enabling a notification and no permission, request it
+    if (value === true && hasPermission === false) {
+      const granted = await requestPermissions();
+      setHasPermission(granted);
+      if (!granted) {
+        Alert.alert(
+          "Notifications Disabled",
+          "Please enable notifications in your device settings to receive reminders.",
+          [{ text: "OK" }],
+        );
+        return; // Don't update preference if permission denied
+      }
+    }
+
     setPreferences(newPreferences);
     onPreferencesChange?.(newPreferences);
+
+    // Schedule or cancel notifications based on new preferences
+    try {
+      await scheduleNotifications(newPreferences);
+    } catch (error) {
+      if (__DEV__) {
+        console.error("Failed to update notification schedule:", error);
+      }
+    }
   };
 
   return (
@@ -129,9 +152,11 @@ export const NotificationsSettings: React.FC<NotificationsSettingsProps> = ({
             {/* Daily Check-ins */}
             <NotificationToggle
               title="Daily check-ins"
-              description="Gentle prompts to pause and notice how you're feeling."
+              description="Gentle prompts at 8am to pause and notice how you're feeling."
               value={preferences.dailyCheckIns}
-              onValueChange={(value) => updatePreference('dailyCheckIns', value)}
+              onValueChange={(value) =>
+                updatePreference("dailyCheckIns", value)
+              }
             />
 
             {/* Grounding Prompts */}
@@ -139,51 +164,18 @@ export const NotificationsSettings: React.FC<NotificationsSettingsProps> = ({
               title="Grounding prompts"
               description="Short cues to help you recentre during overwhelming moments."
               value={preferences.groundingPrompts}
-              onValueChange={(value) => updatePreference('groundingPrompts', value)}
+              onValueChange={(value) =>
+                updatePreference("groundingPrompts", value)
+              }
             />
 
             {/* My Steady Plan */}
-            <Box>
-              <NotificationToggle
-                title="My Steady Plan"
-                description="Daily nudge to stay consistent with your 33-day plan."
-                value={preferences.mySteadyPlan}
-                onValueChange={(value) => updatePreference('mySteadyPlan', value)}
-              />
-
-              {/* Divider */}
-              <View
-                style={{
-                  height: 1,
-                  backgroundColor: colors.neutralDark[100],
-                  marginTop: spacing.xs,
-                }}
-              />
-
-              {/* Alert Time */}
-              <TouchableOpacity
-                onPress={onAlertTimePress}
-                activeOpacity={0.7}
-                disabled={!preferences.mySteadyPlan}
-                style={{ opacity: preferences.mySteadyPlan ? 1 : 0.5 }}
-              >
-                <Row
-                  align="center"
-                  justify="space-between"
-                  py="sm"
-                >
-                  <Typography variant="body-small" color="secondary" style={{ fontWeight: '600' }}>
-                    Alert time
-                  </Typography>
-                  <Typography
-                    variant="body-small"
-                    style={{ color: colors.accent.purple, fontWeight: '600' }}
-                  >
-                    {preferences.alertTime}
-                  </Typography>
-                </Row>
-              </TouchableOpacity>
-            </Box>
+            <NotificationToggle
+              title="My Steady Plan"
+              description="Daily nudge to stay consistent with your 33-day plan."
+              value={preferences.mySteadyPlan}
+              onValueChange={(value) => updatePreference("mySteadyPlan", value)}
+            />
           </Flex>
         </Box>
       </ScrollView>

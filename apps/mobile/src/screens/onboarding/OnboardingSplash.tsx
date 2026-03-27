@@ -4,13 +4,8 @@
  * Initial splash screen with logo
  * Based on Figma design: node 135-21556
  */
-import React from 'react';
-import {
-  Screen,
-  HomeIndicator,
-  Center,
-  Logo,
-} from '../../primitives';
+import React from "react";
+import { Screen, HomeIndicator, Center, Logo } from "../../primitives";
 
 // ============================================
 // TYPES
@@ -38,7 +33,7 @@ export const OnboardingSplash: React.FC<OnboardingSplashProps> = ({
   return (
     <Screen>
       <Center flex={1}>
-        <Logo size="xl" />
+        <Logo size="2xl" />
       </Center>
       <HomeIndicator />
     </Screen>

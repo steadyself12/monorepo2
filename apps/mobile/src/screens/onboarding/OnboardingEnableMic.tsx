@@ -4,7 +4,8 @@
  * Microphone permission request screen
  * Based on Figma design: node 135-21870
  */
-import React from 'react';
+import React from "react";
+import { Linking, Platform, Alert } from "react-native";
 import {
   Screen,
   HomeIndicator,
@@ -15,11 +16,43 @@ import {
   ArrowLeftIcon,
   SamsaraOrb,
   colors,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { ProgressBar } from '../../components/ProgressBar';
-import { Button } from '../../components/Button';
-import { TouchableOpacity } from 'react-native';
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { ProgressBar } from "../../components/ProgressBar";
+import { Button } from "../../components/Button";
+import { TouchableOpacity } from "react-native";
+
+// ============================================
+// PERMISSION REQUEST HELPER
+// ============================================
+const requestMicPermission = async (): Promise<boolean> => {
+  try {
+    // Request microphone permission - shows in-app system dialog
+    const { requestRecordingPermissionsAsync } = require("expo-audio");
+    const { granted, canAskAgain } = await requestRecordingPermissionsAsync();
+
+    if (granted) {
+      return true;
+    }
+
+    // Permission denied - if can't ask again, offer to open settings
+    if (!canAskAgain) {
+      Alert.alert(
+        "Microphone Access Required",
+        "Please enable microphone access in Settings to use voice features.",
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Open Settings", onPress: () => Linking.openSettings() },
+        ],
+      );
+    }
+
+    return false;
+  } catch (error) {
+    if (__DEV__) console.error("Failed to request mic permission:", error);
+    return false;
+  }
+};
 
 // ============================================
 // TYPES
@@ -45,12 +78,18 @@ export const OnboardingEnableMic: React.FC<OnboardingEnableMicProps> = ({
   onEnable,
   onSkip,
   currentStep = 5,
-  totalSteps = 5,
+  totalSteps = 6,
 }) => {
+  const handleEnable = async () => {
+    const granted = await requestMicPermission();
+    // Continue regardless of result - user can enable later
+    onEnable?.();
+  };
+
   return (
     <Screen>
       {/* Samsara Orb */}
-      <Center position="absolute" top="40%" left={0} right={0}>
+      <Center position="absolute" top="37%" left={0} right={0}>
         <SamsaraOrb variant="static" size="lg" />
       </Center>
 
@@ -71,23 +110,27 @@ export const OnboardingEnableMic: React.FC<OnboardingEnableMicProps> = ({
         <Box width={48} height={48} />
       </Flex>
 
-      <Flex flex={1} px="default" py="xxl" justify="space-between">
+      <Flex flex={1} px="default" pt="xxl" pb="xs" justify="space-between">
         {/* Title and Description */}
         <Flex gap="md" align="center">
           <Typography variant="h2" align="center" color="primary">
             Turn on your mic to steady in
           </Typography>
           <Typography variant="body" align="center" color="secondary">
-            Your voice helps steadyself guide you back to calm. Nothing is stored or shared.
+            Your voice helps steadyself guide you back to calm. Nothing is
+            stored or shared.
           </Typography>
         </Flex>
 
+        {/* Spacer */}
+        <Box flex={1} />
+
         {/* Action Buttons */}
-        <Flex gap="xs" mt="xl" pt="xl">
+        <Flex gap="xs">
           <Button
             label="Enable"
             variant="filled"
-            onPress={onEnable}
+            onPress={handleEnable}
             fullWidth
             style={{
               backgroundColor: colors.product.white,

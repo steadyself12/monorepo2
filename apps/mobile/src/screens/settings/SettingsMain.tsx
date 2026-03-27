@@ -4,9 +4,9 @@
  * Main settings hub with user profile and navigation options
  * Based on Figma design: node 92-1165
  */
-import React from 'react';
-import { TouchableOpacity, View, ScrollView } from 'react-native';
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from 'react-native-svg';
+import React from "react";
+import { TouchableOpacity, View, ScrollView, Linking } from "react-native";
+import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg"; // Used by ProfileCard
 import {
   Screen,
   HomeIndicator,
@@ -20,13 +20,17 @@ import {
   ArrowLeftIcon,
   ChevronRightIcon,
   BellIcon,
-  LockClosedIcon,
   QuestionMarkCircleIcon,
-  ChatBubbleLeftIcon,
-  LifebuoyIcon,
-} from '../../primitives';
-import { IconButton } from '../../components/IconButton';
-import { Button } from '../../components/Button';
+  UserIcon,
+  CreditCardIcon,
+  GlobeAltIcon,
+  EnvelopeIcon,
+  ShieldCheckIcon,
+  DocumentTextIcon,
+  ExternalLinkIcon,
+} from "../../primitives";
+import { IconButton } from "../../components/IconButton";
+import { Button } from "../../components/Button";
 
 // ============================================
 // TYPES
@@ -48,107 +52,11 @@ export interface SettingsMainProps {
   onMentalHealthHotlines?: () => void;
   /** Called when FAQ is pressed */
   onFAQ?: () => void;
-  /** Called when send feedback is pressed */
-  onSendFeedback?: () => void;
   /** Called when note from founders is pressed */
   onFoundersNote?: () => void;
   /** Called when logout is pressed */
   onLogout?: () => void;
 }
-
-// ============================================
-// USER ICON COMPONENT
-// ============================================
-const UserIcon: React.FC<{ color?: string; size?: number }> = ({
-  color = colors.text.primary,
-  size = 24
-}) => (
-  <View style={{ width: size, height: size }}>
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Ellipse cx="12" cy="7" rx="4" ry="4" stroke={color} strokeWidth="1.5" fill="none" />
-        <Ellipse cx="12" cy="21" rx="8" ry="4" stroke={color} strokeWidth="1.5" fill="none" />
-      </Svg>
-    </Svg>
-  </View>
-);
-
-// ============================================
-// CREDIT CARD ICON COMPONENT
-// ============================================
-const CreditCardIcon: React.FC<{ color?: string; size?: number }> = ({
-  color = colors.text.primary,
-  size = 24
-}) => (
-  <View style={{ width: size, height: size }}>
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Svg width={size} height={size} viewBox="0 0 24 24" fill={color}>
-          <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-            <Ellipse cx="12" cy="12" rx="10" ry="6" stroke={color} strokeWidth="1.5" fill="none" />
-          </Svg>
-        </Svg>
-      </Svg>
-    </Svg>
-  </View>
-);
-
-// ============================================
-// GLOBE ICON COMPONENT
-// ============================================
-const GlobeIcon: React.FC<{ color?: string; size?: number }> = ({
-  color = colors.text.primary,
-  size = 24
-}) => (
-  <View style={{ width: size, height: size }}>
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Ellipse cx="12" cy="12" rx="10" ry="10" stroke={color} strokeWidth="1.5" fill="none" />
-      <Ellipse cx="12" cy="12" rx="4" ry="10" stroke={color} strokeWidth="1.5" fill="none" />
-      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Ellipse cx="12" cy="6" rx="8" ry="0" stroke={color} strokeWidth="1.5" fill="none" />
-        <Ellipse cx="12" cy="18" rx="8" ry="0" stroke={color} strokeWidth="1.5" fill="none" />
-      </Svg>
-    </Svg>
-  </View>
-);
-
-// ============================================
-// EXTERNAL LINK ICON COMPONENT
-// ============================================
-const ExternalLinkIcon: React.FC<{ color?: string; size?: number }> = ({
-  color = colors.text.primary,
-  size = 24
-}) => (
-  <View style={{ width: size, height: size }}>
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Svg width={size} height={size} viewBox="0 0 24 24" stroke={color} strokeWidth="1.5">
-          <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-            <Ellipse cx="7" cy="17" rx="0" ry="0" stroke={color} strokeWidth="1.5" fill="none" />
-          </Svg>
-        </Svg>
-      </Svg>
-    </Svg>
-  </View>
-);
-
-// ============================================
-// HEART ICON COMPONENT
-// ============================================
-const HeartIcon: React.FC<{ color?: string; size?: number }> = ({
-  color = colors.text.primary,
-  size = 24
-}) => (
-  <View style={{ width: size, height: size }}>
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-        <Svg width={size} height={size} viewBox="0 0 24 24" stroke={color} strokeWidth="1.5" fill="none">
-          <Ellipse cx="12" cy="14" rx="8" ry="6" stroke={color} fill="none" />
-        </Svg>
-      </Svg>
-    </Svg>
-  </View>
-);
 
 // ============================================
 // PROFILE CARD COMPONENT
@@ -158,32 +66,132 @@ interface ProfileCardProps {
   userEmail: string;
 }
 
+// ============================================
+// FEEDBACK CARD COMPONENT
+// ============================================
+const FeedbackCard: React.FC = () => {
+  const handleFeedback = () => {
+    Linking.openURL("mailto:hello@steadyself.ai?subject=SteadySelf%20Feedback");
+  };
+
+  return (
+    <Box
+      borderRadius={radius.card}
+      p="default"
+      style={{
+        borderWidth: 1,
+        borderColor: "rgba(246, 243, 240, 0.6)",
+        overflow: "hidden",
+      }}
+    >
+      <Flex gap="md">
+        {/* Text Content */}
+        <Flex gap="xs">
+          <Typography variant="h4" color="primary">
+            Help shape steadyself
+          </Typography>
+          <Typography variant="body-small" color="primary">
+            We're in early beta. If something feels off or missing, your
+            feedback helps us improve.
+          </Typography>
+        </Flex>
+
+        {/* Give Feedback Button */}
+        <TouchableOpacity
+          onPress={handleFeedback}
+          activeOpacity={0.8}
+          style={{
+            backgroundColor: colors.product.white,
+            paddingVertical: 8,
+            paddingHorizontal: 18,
+            borderRadius: 999,
+            alignSelf: "flex-start",
+          }}
+        >
+          <Typography
+            variant="body-semibold"
+            style={{ color: colors.product.black }}
+          >
+            Give feedback
+          </Typography>
+        </TouchableOpacity>
+      </Flex>
+    </Box>
+  );
+};
+
+// ============================================
+// PROFILE CARD COMPONENT
+// ============================================
 const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
+  // Get initial: prefer name if it's a real name, otherwise use email's first letter
+  const getInitial = () => {
+    const isDefaultName = !userName || userName.toLowerCase() === "user";
+    if (isDefaultName && userEmail) {
+      return userEmail.charAt(0).toUpperCase();
+    }
+    return userName.charAt(0).toUpperCase();
+  };
+
   return (
     <Box
       bg={colors.tints.purple08}
       borderRadius={radius.card}
       p="default"
-      style={{ overflow: 'hidden' }}
+      style={{ overflow: "hidden" }}
     >
       {/* Purple gradient decoration */}
       <View
         style={{
-          position: 'absolute',
+          position: "absolute",
           top: -50,
           left: -50,
-          width: 200,
           height: 200,
         }}
       >
         <Svg width="100%" height="100%" viewBox="0 0 200 200">
           <Defs>
-            <RadialGradient id="profileGradient" cx="50%" cy="50%" rx="50%" ry="50%">
-              <Stop offset="0%" stopColor={colors.accent.purple} stopOpacity="0.3" />
-              <Stop offset="100%" stopColor={colors.accent.purple} stopOpacity="0" />
+            <RadialGradient
+              id="profileGradient"
+              cx="50%"
+              cy="50%"
+              rx="50%"
+              ry="50%"
+            >
+              <Stop
+                offset="0%"
+                stopColor={colors.accent.purple}
+                stopOpacity="0.3"
+              />
+              <Stop
+                offset="25%"
+                stopColor={colors.accent.purple}
+                stopOpacity="0.2"
+              />
+              <Stop
+                offset="50%"
+                stopColor={colors.accent.purple}
+                stopOpacity="0.12"
+              />
+              <Stop
+                offset="75%"
+                stopColor={colors.accent.purple}
+                stopOpacity="0.05"
+              />
+              <Stop
+                offset="100%"
+                stopColor={colors.accent.purple}
+                stopOpacity="0"
+              />
             </RadialGradient>
           </Defs>
-          <Ellipse cx="100" cy="100" rx="100" ry="100" fill="url(#profileGradient)" />
+          <Ellipse
+            cx="100"
+            cy="100"
+            rx="100"
+            ry="100"
+            fill="url(#profileGradient)"
+          />
         </Svg>
       </View>
 
@@ -195,10 +203,10 @@ const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
           borderRadius={28}
           borderWidth={2}
           borderColor={colors.accent.purple}
-          style={{ alignItems: 'center', justifyContent: 'center' }}
+          style={{ alignItems: "center", justifyContent: "center" }}
         >
           <Typography variant="h4" style={{ color: colors.accent.purple }}>
-            {userName.charAt(0).toUpperCase()}
+            {getInitial()}
           </Typography>
         </Box>
 
@@ -224,20 +232,23 @@ interface SettingsRowProps {
   isExternal?: boolean;
 }
 
-const SettingsRow: React.FC<SettingsRowProps> = ({ icon, label, onPress, isExternal }) => {
+const SettingsRow: React.FC<SettingsRowProps> = ({
+  icon,
+  label,
+  onPress,
+  isExternal,
+}) => {
   return (
     <TouchableOpacity onPress={onPress} activeOpacity={0.7}>
       <Row align="center" py="md">
-        <Box width={32} style={{ alignItems: 'center' }}>
+        <Box width={32} style={{ alignItems: "center" }}>
           {icon}
         </Box>
         <Flex flex={1} ml="sm">
           <Typography variant="body-default">{label}</Typography>
         </Flex>
         {isExternal ? (
-          <Box style={{ transform: [{ rotate: '-45deg' }] }}>
-            <ChevronRightIcon size={20} color={colors.text.secondary} />
-          </Box>
+          <ExternalLinkIcon size={20} color={colors.text.secondary} />
         ) : (
           <ChevronRightIcon size={20} color={colors.text.secondary} />
         )}
@@ -250,15 +261,14 @@ const SettingsRow: React.FC<SettingsRowProps> = ({ icon, label, onPress, isExter
 // SETTINGS MAIN SCREEN
 // ============================================
 export const SettingsMain: React.FC<SettingsMainProps> = ({
-  userName = 'User',
-  userEmail = 'user@example.com',
+  userName = "User",
+  userEmail = "user@example.com",
   onBack,
   onManageAccount,
   onNotifications,
   onManageSubscription,
   onMentalHealthHotlines,
   onFAQ,
-  onSendFeedback,
   onFoundersNote,
   onLogout,
 }) => {
@@ -281,10 +291,15 @@ export const SettingsMain: React.FC<SettingsMainProps> = ({
           <ProfileCard userName={userName} userEmail={userEmail} />
         </Box>
 
+        {/* Feedback Card */}
+        <Box px="default" pb="md">
+          <FeedbackCard />
+        </Box>
+
         {/* Account Settings */}
         <Box px="default">
           <SettingsRow
-            icon={<UserIcon color={colors.text.primary} />}
+            icon={<UserIcon size={24} color={colors.text.primary} />}
             label="Manage account"
             onPress={onManageAccount}
           />
@@ -294,7 +309,7 @@ export const SettingsMain: React.FC<SettingsMainProps> = ({
             onPress={onNotifications}
           />
           <SettingsRow
-            icon={<CreditCardIcon color={colors.text.primary} />}
+            icon={<CreditCardIcon size={24} color={colors.text.primary} />}
             label="Manage subscription"
             onPress={onManageSubscription}
           />
@@ -302,36 +317,67 @@ export const SettingsMain: React.FC<SettingsMainProps> = ({
 
         {/* Resources Section */}
         <Box px="default" pt="lg">
-          <Typography variant="body-semibold" color="secondary" style={{ marginBottom: spacing.sm }}>
+          <Typography
+            variant="body-semibold"
+            color="secondary"
+            style={{ marginBottom: spacing.sm }}
+          >
             Resources
           </Typography>
           <SettingsRow
-            icon={<GlobeIcon color={colors.text.primary} />}
+            icon={<GlobeAltIcon size={24} color={colors.text.primary} />}
             label="Mental health hotlines"
             onPress={onMentalHealthHotlines}
           />
           <SettingsRow
-            icon={<QuestionMarkCircleIcon size={24} color={colors.text.primary} />}
+            icon={
+              <QuestionMarkCircleIcon size={24} color={colors.text.primary} />
+            }
             label="Frequently asked questions"
             onPress={onFAQ}
-          />
-          <SettingsRow
-            icon={<ChatBubbleLeftIcon size={24} color={colors.text.primary} />}
-            label="Send feedback"
-            onPress={onSendFeedback}
-            isExternal
           />
         </Box>
 
         {/* From the Founders Section */}
         <Box px="default" pt="lg">
-          <Typography variant="body-semibold" color="secondary" style={{ marginBottom: spacing.sm }}>
+          <Typography
+            variant="body-semibold"
+            color="secondary"
+            style={{ marginBottom: spacing.sm }}
+          >
             From the founders
           </Typography>
           <SettingsRow
-            icon={<HeartIcon color={colors.text.primary} />}
-            label="Maktub (It is written)"
+            icon={<EnvelopeIcon size={24} color={colors.text.primary} />}
+            label="Founder's Note"
             onPress={onFoundersNote}
+          />
+        </Box>
+
+        {/* Legal Section */}
+        <Box px="default" pt="lg">
+          <Typography
+            variant="body-semibold"
+            color="secondary"
+            style={{ marginBottom: spacing.sm }}
+          >
+            Legal
+          </Typography>
+          <SettingsRow
+            icon={<ShieldCheckIcon size={24} color={colors.text.primary} />}
+            label="Privacy Policy"
+            onPress={() =>
+              Linking.openURL("https://www.steadyself.ai/privacy-policy")
+            }
+            isExternal
+          />
+          <SettingsRow
+            icon={<DocumentTextIcon size={24} color={colors.text.primary} />}
+            label="Terms of Service"
+            onPress={() =>
+              Linking.openURL("https://www.steadyself.ai/terms-conditions")
+            }
+            isExternal
           />
         </Box>
 

@@ -10,21 +10,33 @@
  */
 
 // Core utilities
-export * from './core';
+export * from "./core";
 
 // Error types
-export * from './types';
+export * from "./types";
 
 // API client (thin wrapper for RPC + SDK calls)
-export * from './api';
+export * from "./api";
 
 // Auth service (uses direct Supabase Auth SDK)
-export * from './auth';
+export * from "./auth";
 
 // React hooks
-export * from './hooks';
+export * from "./hooks";
 
 // Samsara AI services (existing)
-export { samsaraTextService } from './samsara/samsaraTextService';
-export { useSamsaraText } from './samsara/useSamsaraText';
-export type { SamsaraMessage, SamsaraTextState, SamsaraVoiceState } from './samsara/types';
+export { samsaraTextService } from "./samsara/samsaraTextService";
+export { useSamsaraText } from "./samsara/useSamsaraText";
+export type {
+  SamsaraMessage,
+  SamsaraTextState,
+  SamsaraVoiceState,
+} from "./samsara/types";
+
+// Notifications service
+export * from "./notifications";
+export { useNotifications } from "./notifications/useNotifications";
+export type {
+  NotificationPreferences,
+  NotificationType,
+} from "./notifications/notificationService";
