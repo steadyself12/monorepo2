@@ -15,16 +15,30 @@ import {
   statusCodes,
 } from '@react-native-google-signin/google-signin';
 
-// Configure Google Sign-In on module load
-// Note: iosClientId should ONLY be passed on iOS, not Android
-GoogleSignin.configure({
-  webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '',
-  ...(Platform.OS === 'ios' && {
-    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '',
-  }),
-  scopes: ['profile', 'email'],
-  offlineAccess: true, // Required for Supabase to get refresh token
-});
+// Configure Google Sign-In lazily to avoid crashes on startup
+let googleSignInConfigured = false;
+
+function ensureGoogleSignInConfigured() {
+  if (googleSignInConfigured) return;
+
+  try {
+    const config: Parameters<typeof GoogleSignin.configure>[0] = {
+      webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '',
+      scopes: ['profile', 'email'],
+      offlineAccess: true,
+    };
+
+    // Only add iosClientId on iOS
+    if (Platform.OS === 'ios' && process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID) {
+      config.iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
+    }
+
+    GoogleSignin.configure(config);
+    googleSignInConfigured = true;
+  } catch (error) {
+    console.error('[OAuth] Failed to configure Google Sign-In:', error);
+  }
+}
 
 // Lazy load expo modules to avoid crashes when native modules aren't available
 let Linking: typeof import('expo-linking') | null = null;
@@ -298,6 +312,9 @@ function decodeJwtPayload(token: string): { nonce?: string } {
  */
 export async function signInWithGoogle(): Promise<OAuthResult> {
   try {
+    // Ensure Google Sign-In is configured before use
+    ensureGoogleSignInConfigured();
+
     // Check for Google Play Services (Android) or availability
     await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
 
