@@ -111,7 +111,7 @@
         "@sentry/react-native/expo",
         {
           "organization": "steadyself",
-          "project": "steadyself-mobile"
+          "project": "steadyself-prod"
         }
       ]
     ]
