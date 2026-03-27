@@ -3,32 +3,63 @@
  *
  * Handles third-party OAuth authentication for Apple and Google.
  * - Apple: Uses native Sign In with Apple on iOS, falls back to web OAuth
- * - Google: Uses web OAuth with deep link callback
+ * - Google: Uses native Google Sign-In SDK (shows app name, not domain)
  */
 import { Platform } from 'react-native';
 import { supabase } from '../../../lib/supabase';
-import { createLogger } from '../core/logger';
+import * as Crypto from 'expo-crypto';
+import {
+  GoogleSignin,
+  isSuccessResponse,
+  isErrorWithCode,
+  statusCodes,
+} from '@react-native-google-signin/google-signin';
 
-const logger = createLogger('OAuth');
+// Configure Google Sign-In on module load
+// Note: iosClientId should ONLY be passed on iOS, not Android
+GoogleSignin.configure({
+  webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '',
+  ...(Platform.OS === 'ios' && {
+    iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID ?? '',
+  }),
+  scopes: ['profile', 'email'],
+  offlineAccess: true, // Required for Supabase to get refresh token
+});
 
 // Lazy load expo modules to avoid crashes when native modules aren't available
 let Linking: typeof import('expo-linking') | null = null;
 let WebBrowser: typeof import('expo-web-browser') | null = null;
+let modulesAvailable = false;
+let modulesChecked = false;
 
-async function loadExpoModules() {
+async function loadExpoModules(): Promise<{ Linking: typeof import('expo-linking'); WebBrowser: typeof import('expo-web-browser') } | null> {
+  if (modulesChecked && !modulesAvailable) {
+    return null;
+  }
+
   if (!Linking || !WebBrowser) {
     try {
       Linking = await import('expo-linking');
       WebBrowser = await import('expo-web-browser');
+
+      // Test if native modules are actually available
+      // This will throw if running in Expo Go without native support
+      const testUrl = Linking.createURL('test');
+      if (!testUrl) {
+        throw new Error('Linking not working');
+      }
+
       // Only call maybeCompleteAuthSession if the module is properly loaded
       if (WebBrowser?.maybeCompleteAuthSession) {
         WebBrowser.maybeCompleteAuthSession();
-      } else {
-        logger.warn('loadExpoModules', 'WebBrowser module loaded but maybeCompleteAuthSession not available');
       }
+
+      modulesAvailable = true;
+      modulesChecked = true;
     } catch (error) {
-      logger.error('loadExpoModules', 'Failed to load expo modules', error);
-      throw new Error('OAuth is not available. Please rebuild your development client.');
+      modulesChecked = true;
+      modulesAvailable = false;
+      return null;
     }
   }
   return { Linking: Linking!, WebBrowser: WebBrowser! };
@@ -38,100 +69,312 @@ async function loadExpoModules() {
 export interface OAuthResult {
   success: boolean;
   error?: string;
+  /** True if this is a newly created user (created within last 10 seconds) */
+  isNewUser?: boolean;
+  /** True if this is a password recovery flow */
+  isRecovery?: boolean;
+}
+
+// Valid URL schemes for deep links (production security)
+const VALID_URL_SCHEMES = ['steadyself://', 'exp://'] as const;
+
+/**
+ * Validate that a deep link URL is from a trusted source
+ * Prevents deep link injection attacks
+ */
+function isValidAuthUrl(url: string): boolean {
+  if (!url || typeof url !== 'string') {
+    return false;
+  }
+
+  // Check for valid scheme
+  const hasValidScheme = VALID_URL_SCHEMES.some(scheme =>
+    url.toLowerCase().startsWith(scheme)
+  );
+
+  if (!hasValidScheme) {
+    if (__DEV__) {
+      console.warn('[OAuth] Rejected URL with invalid scheme:', url.substring(0, 50));
+    }
+    return false;
+  }
+
+  // Check for valid auth paths
+  const hasValidPath = url.includes('auth/callback') || url.includes('auth/reset-password');
+
+  if (!hasValidPath) {
+    if (__DEV__) {
+      console.warn('[OAuth] Rejected URL with invalid path:', url.substring(0, 50));
+    }
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Check if the current user was just created (within last 10 seconds)
+ * Used to detect new vs existing users after OAuth
+ */
+async function checkIfNewUser(): Promise<boolean> {
+  try {
+    const { data: { user } } = await supabase.auth.getUser();
+    if (!user?.created_at) {
+      return false;
+    }
+
+    const createdAt = new Date(user.created_at).getTime();
+    const now = Date.now();
+    const tenSeconds = 10 * 1000;
+
+    // User is "new" if created within the last 10 seconds
+    return (now - createdAt) < tenSeconds;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Get the OAuth redirect URL for the app
  */
 export async function getOAuthRedirectUrl(): Promise<string> {
-  const { Linking } = await loadExpoModules();
-  return Linking.createURL('auth/callback');
+  const modules = await loadExpoModules();
+  if (!modules) {
+    return 'steadyself://auth/callback'; // Fallback URL
+  }
+  return modules.Linking.createURL('auth/callback');
 }
 
 /**
- * Handle OAuth callback URL
- * Called when the app receives a deep link after OAuth redirect
+ * Handle OAuth/Auth callback URL
+ * Called when the app receives a deep link after OAuth redirect, email verification, or password reset
  */
 export async function handleOAuthCallback(url: string): Promise<OAuthResult> {
-  logger.info('handleOAuthCallback', 'Processing OAuth callback', { url });
+  // Validate URL before processing
+  if (!isValidAuthUrl(url)) {
+    return { success: false, error: 'Invalid authentication URL' };
+  }
 
   try {
-    const { Linking } = await loadExpoModules();
-    // Parse the URL to extract tokens
-    const { queryParams } = Linking.parse(url);
+    const modules = await loadExpoModules();
 
-    if (!queryParams) {
-      logger.warn('handleOAuthCallback', 'No query params in callback URL');
-      return { success: false, error: 'Invalid callback URL' };
+    // Parse the URL - check both query params and fragment (hash) params
+    // Email verification uses fragment: steadyself://auth/callback#access_token=...
+    // OAuth may use query params: steadyself://auth/callback?code=...
+    const parsed = modules ? modules.Linking.parse(url) : { queryParams: null };
+
+    // Extract params from fragment if present (email verification, implicit OAuth)
+    let params: Record<string, string> = {};
+
+    // Check for fragment params (after #)
+    const hashIndex = url.indexOf('#');
+    if (hashIndex !== -1) {
+      const fragment = url.substring(hashIndex + 1);
+      const fragmentParams = new URLSearchParams(fragment);
+      fragmentParams.forEach((value, key) => {
+        params[key] = value;
+      });
     }
 
+    // Also check query params
+    if (parsed.queryParams) {
+      Object.entries(parsed.queryParams).forEach(([key, value]) => {
+        if (value && typeof value === 'string') {
+          params[key] = value;
+        }
+      });
+    }
+
+    // Detect if this is a password recovery flow
+    const isRecovery = params.type === 'recovery' || url.includes('reset-password');
+
     // Check for error in callback
-    if (queryParams.error) {
-      const errorDescription = queryParams.error_description || queryParams.error;
-      logger.error('handleOAuthCallback', 'OAuth error in callback', { error: errorDescription });
+    if (params.error) {
+      const errorDescription = params.error_description || params.error;
       return { success: false, error: String(errorDescription) };
     }
 
-    // Handle access_token (implicit flow) or code (PKCE flow)
-    if (queryParams.access_token) {
-      // Supabase will handle this automatically via onAuthStateChange
-      logger.info('handleOAuthCallback', 'Access token received, session will be set automatically');
-      return { success: true };
+    // Handle access_token and refresh_token (from email verification or implicit OAuth)
+    if (params.access_token) {
+      const { error } = await supabase.auth.setSession({
+        access_token: params.access_token,
+        refresh_token: params.refresh_token || '',
+      });
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      // Check if user is new by comparing created_at with current time
+      const isNewUser = await checkIfNewUser();
+      return { success: true, isNewUser, isRecovery };
     }
 
-    // For code exchange (PKCE), Supabase handles this automatically
-    // when the URL contains the code parameter
-    logger.info('handleOAuthCallback', 'OAuth callback processed');
-    return { success: true };
+    // Handle code exchange (PKCE flow) - Supabase handles this via exchangeCodeForSession
+    if (params.code) {
+      const { error } = await supabase.auth.exchangeCodeForSession(params.code);
+
+      if (error) {
+        return { success: false, error: error.message };
+      }
+
+      // Check if user is new by comparing created_at with current time
+      const isNewUser = await checkIfNewUser();
+      return { success: true, isNewUser, isRecovery };
+    }
+
+    return { success: false, error: 'No authentication tokens found' };
   } catch (error) {
-    logger.error('handleOAuthCallback', 'Failed to handle OAuth callback', error);
     return {
       success: false,
-      error: error instanceof Error ? error.message : 'OAuth callback failed',
+      error: error instanceof Error ? error.message : 'Auth callback failed',
     };
   }
 }
 
 /**
- * Sign in with Google using web OAuth
+ * Generate a random nonce for OAuth security
+ * Uses expo-crypto for React Native compatibility
  */
-export async function signInWithGoogle(): Promise<OAuthResult> {
-  logger.info('signInWithGoogle', 'Starting Google OAuth');
+function generateNonce(length = 32): string {
+  const randomBytes = Crypto.getRandomBytes(length);
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  let result = '';
+  for (let i = 0; i < length; i++) {
+    result += chars[randomBytes[i] % chars.length];
+  }
+  return result;
+}
 
+/**
+ * Hash a string using SHA-256
+ * Uses expo-crypto for React Native compatibility
+ */
+async function sha256(message: string): Promise<string> {
+  return await Crypto.digestStringAsync(
+    Crypto.CryptoDigestAlgorithm.SHA256,
+    message
+  );
+}
+
+/**
+ * Decode a JWT token and extract the payload
+ * Used to extract the nonce from Google's id_token
+ */
+function decodeJwtPayload(token: string): { nonce?: string } {
   try {
-    const { WebBrowser } = await loadExpoModules();
-    const redirectUrl = await getOAuthRedirectUrl();
-    logger.debug('signInWithGoogle', 'Redirect URL', { redirectUrl });
-
-    const { data, error } = await supabase.auth.signInWithOAuth({
-      provider: 'google',
-      options: {
-        redirectTo: redirectUrl,
-        skipBrowserRedirect: true,
-      },
-    });
-
-    if (error) {
-      logger.error('signInWithGoogle', 'Failed to initiate Google OAuth', error);
-      return { success: false, error: error.message };
+    const parts = token.split('.');
+    if (parts.length !== 3) {
+      return {};
     }
 
-    if (data.url) {
-      // Open the OAuth URL in system browser
-      const result = await WebBrowser.openAuthSessionAsync(data.url, redirectUrl);
+    // Base64url decode the payload (middle part)
+    const payload = parts[1];
+    // Convert base64url to base64
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/');
+    // Pad with '=' if needed
+    const padded = base64 + '='.repeat((4 - base64.length % 4) % 4);
+    // Decode using built-in base64 (available in React Native's JS engine)
+    const decoded = decodeURIComponent(
+      Array.from(atob(padded))
+        .map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join('')
+    );
+    return JSON.parse(decoded);
+  } catch (error) {
+    if (__DEV__) {
+      console.warn('[OAuth] Failed to decode JWT:', error);
+    }
+    return {};
+  }
+}
 
-      if (result.type === 'success' && result.url) {
-        // Handle the callback
-        return handleOAuthCallback(result.url);
-      } else if (result.type === 'cancel') {
-        logger.info('signInWithGoogle', 'User cancelled Google sign in');
-        return { success: false, error: 'Sign in cancelled' };
+/**
+ * Sign in with Google using native Google Sign-In SDK
+ * Shows your app name in Google's UI instead of the Supabase domain
+ *
+ * Uses a custom Edge Function to bypass Supabase's nonce verification,
+ * which fails on iOS because the native SDK doesn't expose the raw nonce.
+ */
+export async function signInWithGoogle(): Promise<OAuthResult> {
+  try {
+    // Check for Google Play Services (Android) or availability
+    await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+
+    // Trigger native Google Sign-In UI
+    const response = await GoogleSignin.signIn();
+
+    if (!isSuccessResponse(response)) {
+      return { success: false, error: 'Google sign in failed' };
+    }
+
+    const idToken = response.data.idToken;
+
+    if (!idToken) {
+      return { success: false, error: 'No ID token received from Google' };
+    }
+
+    if (__DEV__) {
+      console.log('[OAuth] Got Google ID token, calling Edge Function...');
+    }
+
+    // Call our Edge Function that handles token verification without nonce issues
+    const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
+    const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY || process.env.EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+
+    const edgeFunctionUrl = `${supabaseUrl}/functions/v1/google-signin`;
+
+    const edgeResponse = await fetch(edgeFunctionUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${anonKey}`,
+      },
+      body: JSON.stringify({ idToken }),
+    });
+
+    const result = await edgeResponse.json();
+
+    if (!edgeResponse.ok || result.error) {
+      if (__DEV__) {
+        console.log('[OAuth] Edge Function error:', result.error);
+      }
+      return { success: false, error: result.error || 'Sign in failed' };
+    }
+
+    if (__DEV__) {
+      console.log('[OAuth] Edge Function success, setting session...');
+    }
+
+    // Set the session returned by our Edge Function
+    const { error: sessionError } = await supabase.auth.setSession({
+      access_token: result.session.access_token,
+      refresh_token: result.session.refresh_token,
+    });
+
+    if (sessionError) {
+      if (__DEV__) {
+        console.log('[OAuth] Failed to set session:', sessionError.message);
+      }
+      return { success: false, error: sessionError.message };
+    }
+
+    return { success: true, isNewUser: result.isNewUser };
+
+  } catch (error: unknown) {
+    if (isErrorWithCode(error)) {
+      switch (error.code) {
+        case statusCodes.SIGN_IN_CANCELLED:
+          return { success: false, error: 'Sign in cancelled' };
+        case statusCodes.IN_PROGRESS:
+          return { success: false, error: 'Sign in already in progress' };
+        case statusCodes.PLAY_SERVICES_NOT_AVAILABLE:
+          return { success: false, error: 'Google Play Services not available' };
+        default:
+          return { success: false, error: error.message ?? 'Google sign in failed' };
       }
     }
 
-    return { success: false, error: 'Failed to get OAuth URL' };
-  } catch (error) {
-    logger.error('signInWithGoogle', 'Google OAuth error', error);
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Google sign in failed',
@@ -144,8 +387,6 @@ export async function signInWithGoogle(): Promise<OAuthResult> {
  * Uses native Sign In with Apple on iOS, web OAuth on other platforms
  */
 export async function signInWithApple(): Promise<OAuthResult> {
-  logger.info('signInWithApple', 'Starting Apple sign in', { platform: Platform.OS });
-
   // Use native Apple Sign In on iOS
   if (Platform.OS === 'ios') {
     return signInWithAppleNative();
@@ -166,7 +407,6 @@ async function signInWithAppleNative(): Promise<OAuthResult> {
     // Check if Apple Auth is available
     const isAvailable = await AppleAuthentication.isAvailableAsync();
     if (!isAvailable) {
-      logger.warn('signInWithAppleNative', 'Apple Auth not available, falling back to web');
       return signInWithAppleWeb();
     }
 
@@ -176,11 +416,6 @@ async function signInWithAppleNative(): Promise<OAuthResult> {
         AppleAuthentication.AppleAuthenticationScope.FULL_NAME,
         AppleAuthentication.AppleAuthenticationScope.EMAIL,
       ],
-    });
-
-    logger.info('signInWithAppleNative', 'Got Apple credential', {
-      hasIdentityToken: !!credential.identityToken,
-      hasEmail: !!credential.email,
     });
 
     if (!credential.identityToken) {
@@ -206,23 +441,21 @@ async function signInWithAppleNative(): Promise<OAuthResult> {
     }
 
     if (error) {
-      logger.error('signInWithAppleNative', 'Supabase sign in failed', error);
       return { success: false, error: error.message };
     }
 
-    logger.info('signInWithAppleNative', 'Apple sign in successful');
-    return { success: true };
+    // Check if user is new
+    const isNewUser = await checkIfNewUser();
+    return { success: true, isNewUser };
   } catch (error: unknown) {
     // Handle user cancellation
     if (error && typeof error === 'object' && 'code' in error) {
       const appleError = error as { code: string };
       if (appleError.code === 'ERR_REQUEST_CANCELED') {
-        logger.info('signInWithAppleNative', 'User cancelled Apple sign in');
         return { success: false, error: 'Sign in cancelled' };
       }
     }
 
-    logger.error('signInWithAppleNative', 'Apple sign in error', error);
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Apple sign in failed',
@@ -234,10 +467,12 @@ async function signInWithAppleNative(): Promise<OAuthResult> {
  * Web-based Apple Sign In (fallback for non-iOS)
  */
 async function signInWithAppleWeb(): Promise<OAuthResult> {
-  logger.info('signInWithAppleWeb', 'Starting Apple web OAuth');
-
   try {
-    const { WebBrowser } = await loadExpoModules();
+    const modules = await loadExpoModules();
+    if (!modules) {
+      return { success: false, error: 'OAuth not available. Please use a development build.' };
+    }
+    const { WebBrowser } = modules;
     const redirectUrl = await getOAuthRedirectUrl();
 
     const { data, error } = await supabase.auth.signInWithOAuth({
@@ -249,7 +484,6 @@ async function signInWithAppleWeb(): Promise<OAuthResult> {
     });
 
     if (error) {
-      logger.error('signInWithAppleWeb', 'Failed to initiate Apple OAuth', error);
       return { success: false, error: error.message };
     }
 
@@ -259,14 +493,12 @@ async function signInWithAppleWeb(): Promise<OAuthResult> {
       if (result.type === 'success' && result.url) {
         return handleOAuthCallback(result.url);
       } else if (result.type === 'cancel') {
-        logger.info('signInWithAppleWeb', 'User cancelled Apple sign in');
         return { success: false, error: 'Sign in cancelled' };
       }
     }
 
     return { success: false, error: 'Failed to get OAuth URL' };
   } catch (error) {
-    logger.error('signInWithAppleWeb', 'Apple web OAuth error', error);
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Apple sign in failed',
@@ -275,7 +507,7 @@ async function signInWithAppleWeb(): Promise<OAuthResult> {
 }
 
 /**
- * Setup URL listener for OAuth callbacks
+ * Setup URL listener for auth callbacks (OAuth, email verification, password reset)
  * Call this in App.tsx to handle deep links
  */
 export function setupOAuthUrlListener(
@@ -286,8 +518,13 @@ export function setupOAuthUrlListener(
   const handleUrl = async (event: { url: string }) => {
     const { url } = event;
 
-    // Check if this is an auth callback
-    if (url.includes('auth/callback')) {
+    // Validate URL before processing (security check)
+    if (!isValidAuthUrl(url)) {
+      return;
+    }
+
+    // Check if this is an auth callback (handles OAuth, email verification, password reset)
+    if (url.includes('auth/callback') || url.includes('auth/reset-password')) {
       const result = await handleOAuthCallback(url);
       onCallback(result);
     }
@@ -295,19 +532,27 @@ export function setupOAuthUrlListener(
 
   // Setup listener asynchronously
   loadExpoModules()
-    .then(({ Linking }) => {
+    .then((modules) => {
+      if (!modules) {
+        return;
+      }
+
+      const { Linking } = modules;
+
       // Listen for incoming URLs
       subscription = Linking.addEventListener('url', handleUrl);
 
       // Check for initial URL (app opened via deep link)
       Linking.getInitialURL().then((url) => {
-        if (url && url.includes('auth/callback')) {
-          handleOAuthCallback(url).then(onCallback);
+        if (url && isValidAuthUrl(url)) {
+          if (url.includes('auth/callback') || url.includes('auth/reset-password')) {
+            handleOAuthCallback(url).then(onCallback);
+          }
         }
       });
     })
-    .catch((error) => {
-      logger.warn('setupOAuthUrlListener', 'OAuth URL listener not available', error);
+    .catch(() => {
+      // Auth URL listener not available
     });
 
   // Return cleanup function

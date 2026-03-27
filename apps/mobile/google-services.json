@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "617828392371",
+    "project_id": "steadyself",
+    "storage_bucket": "steadyself.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:617828392371:android:8022f1dad7654d0c453fc6",
+        "android_client_info": {
+          "package_name": "com.steadyself.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBtQXn34ZJnVxO1Dvz4T7WgekZ3RGDQq2c"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
