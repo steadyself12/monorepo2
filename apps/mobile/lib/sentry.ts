@@ -5,8 +5,8 @@
  */
 import * as Sentry from "@sentry/react-native";
 
-const SENTRY_DSN =
-  "https://52e4ccb81a344189898c1eb6b90f6297@o4511117381533696.ingest.us.sentry.io/4511117394575360";
+// DSN is set per environment in eas.json
+const SENTRY_DSN = process.env.EXPO_PUBLIC_SENTRY_DSN || "";
 
 // Initialize Sentry
 export function initSentry(): void {

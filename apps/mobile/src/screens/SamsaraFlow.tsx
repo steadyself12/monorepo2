@@ -18,6 +18,7 @@ import { LoadingScreen } from "../components/LoadingScreen";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { useEpisodes, useUser } from "../services/hooks";
 import { getQuoteForToday } from "./aftercare/quotes";
+import { track } from "../../lib/amplitude";
 
 // Custom fallback UI for Samsara errors
 const SamsaraErrorFallback: React.FC<{
@@ -189,6 +190,11 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
       }
     };
     initEpisode();
+
+    // Track session started
+    track("Samsara_SessionStarted", {
+      mode: initialScreen === "text-input" ? "text" : "voice",
+    });
   }, []);
 
   const handleClose = () => {
@@ -209,15 +215,24 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             fallback={
               <SamsaraErrorFallback
                 onRetry={() => setCurrentScreen("voice-input")}
-                onSwitchToText={() => navigateTo("text-input")}
+                onSwitchToText={() => {
+                  track("Samsara_SwitchedToText", { from: "error_fallback" });
+                  navigateTo("text-input");
+                }}
               />
             }
           >
             <SamsaraVoiceInput
               onClose={handleClose}
               onHelp={handleHelp}
-              onCantSpeak={() => navigateTo("text-input")}
-              onComplete={() => navigateTo("feelings-before")}
+              onCantSpeak={() => {
+                track("Samsara_SwitchedToText", { from: "cant_speak" });
+                navigateTo("text-input");
+              }}
+              onComplete={() => {
+                track("Samsara_SessionEnded", { mode: "voice" });
+                navigateTo("feelings-before");
+              }}
             />
           </ErrorBoundary>
         );
@@ -236,9 +251,10 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
               onClose={handleClose}
               onHelp={handleHelp}
               onSendMessage={() => {
-                // Message tracking handled by service
+                track("Samsara_MessageSent");
               }}
               onMessageTap={() => {
+                track("Samsara_SessionEnded", { mode: "text" });
                 navigateTo("feelings-before");
               }}
             />
@@ -252,6 +268,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             totalSteps={3}
             onNext={async (value) => {
               setFeelingBefore(value);
+              track("Aftercare_FeelingRated", { type: "before", rating: value });
               setIsLoading(true);
               if (currentEpisode) {
                 try {
@@ -279,6 +296,11 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             onBack={() => navigateTo("feelings-before")}
             onNext={async (value) => {
               setFeelingAfter(value);
+              track("Aftercare_FeelingRated", {
+                type: "after",
+                rating: value,
+                improvement: value - feelingBefore,
+              });
               setIsLoading(true);
               if (currentEpisode) {
                 try {
@@ -306,6 +328,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             totalSteps={3}
             onBack={() => navigateTo("feelings-after")}
             onSendCareLink={() => {
+              track("Aftercare_CareLinkSent");
               navigateTo("quote");
             }}
             onContinueWithoutSending={() => navigateTo("quote")}
@@ -316,8 +339,14 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
         return (
           <QuoteScreen
             onBack={() => navigateTo("care-link")}
-            onClose={handleClose}
-            onStartSession={onStartSession}
+            onClose={() => {
+              track("Aftercare_QuoteViewed");
+              handleClose();
+            }}
+            onStartSession={() => {
+              track("Aftercare_QuoteViewed");
+              onStartSession?.();
+            }}
             quote={dailyQuote.text}
             highlight={dailyQuote.highlight}
             userName={displayName}

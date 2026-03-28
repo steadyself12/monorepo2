@@ -6,17 +6,38 @@
   "build": {
     "development": {
       "developmentClient": true,
-      "distribution": "internal"
+      "distribution": "internal",
+      "env": {
+        "APP_ENV": "development",
+        "EXPO_PUBLIC_SENTRY_DSN": "https://b335828b59ce279ed418ec0a3fe85254@o4511117381533696.ingest.us.sentry.io/4511120104685568",
+        "EXPO_PUBLIC_AMPLITUDE_API_KEY": "8a40ab9bf5911ce0de78d1c60cb91a81",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "435419258136-g4e8qbp0l7rkjsthhn5nju7ro93rto82.apps.googleusercontent.com"
+      }
     },
     "development-simulator": {
       "developmentClient": true,
       "distribution": "internal",
       "ios": {
         "simulator": true
+      },
+      "env": {
+        "APP_ENV": "development",
+        "EXPO_PUBLIC_SENTRY_DSN": "https://b335828b59ce279ed418ec0a3fe85254@o4511117381533696.ingest.us.sentry.io/4511120104685568",
+        "EXPO_PUBLIC_AMPLITUDE_API_KEY": "8a40ab9bf5911ce0de78d1c60cb91a81",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "435419258136-g4e8qbp0l7rkjsthhn5nju7ro93rto82.apps.googleusercontent.com"
       }
     },
     "preview": {
       "distribution": "internal",
+      "env": {
+        "APP_ENV": "preview",
+        "EXPO_PUBLIC_SENTRY_DSN": "https://b335828b59ce279ed418ec0a3fe85254@o4511117381533696.ingest.us.sentry.io/4511120104685568",
+        "EXPO_PUBLIC_AMPLITUDE_API_KEY": "8a40ab9bf5911ce0de78d1c60cb91a81",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "435419258136-g4e8qbp0l7rkjsthhn5nju7ro93rto82.apps.googleusercontent.com"
+      },
       "android": {
         "buildType": "apk"
       }
@@ -24,7 +45,10 @@
     "production": {
       "autoIncrement": true,
       "env": {
+        "APP_ENV": "production",
         "RCT_NEW_ARCH_ENABLED": "1",
+        "EXPO_PUBLIC_SENTRY_DSN": "https://52e4ccb81a344189898c1eb6b90f6297@o4511117381533696.ingest.us.sentry.io/4511117394575360",
+        "EXPO_PUBLIC_AMPLITUDE_API_KEY": "6b8d22bad856b397f6ee035bfbc298f6",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
         "EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "435419258136-g4e8qbp0l7rkjsthhn5nju7ro93rto82.apps.googleusercontent.com"
       },

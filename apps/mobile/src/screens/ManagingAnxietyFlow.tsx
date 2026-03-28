@@ -34,6 +34,7 @@ import {
 } from "../services/hooks";
 import { colors } from "../primitives";
 import { supabaseUrl } from "../../constants/supabase";
+import { track } from "../../lib/amplitude";
 
 // ============================================
 // TYPES
@@ -119,6 +120,11 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     }
   }, [progress, startProgram]);
 
+  // Track program day when entering flow
+  useEffect(() => {
+    track("Program_DayStarted", { day: currentDay, total_days: totalDays });
+  }, []);
+
   // Load completed exercises from backend when day changes
   useEffect(() => {
     // Skip if we've already loaded for this exact day or currently loading
@@ -187,6 +193,13 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     exerciseType: "breathing" | "journaling" | "meditation" | "reframe",
     data?: Record<string, unknown>,
   ) => {
+    // Track exercise completed in Amplitude
+    track("Program_ExerciseCompleted", {
+      exercise_type: exerciseType,
+      day: currentDay,
+      ...data,
+    });
+
     // Complete the current activity
     if (currentActivity) {
       await completeActivity({
@@ -202,6 +215,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
 
     // If all 4 exercises for the day are done, mark day as complete
     if (newCompletedExercises.size >= 4 && progress?.currentDay) {
+      track("Program_DayCompleted", { day: currentDay });
       await completeDay(progress.currentDay).catch(
         (err) => __DEV__ && console.error(err),
       );
@@ -212,6 +226,12 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   const handleExerciseStart = async (
     exerciseType: "breathing" | "journaling" | "meditation" | "reframe",
   ) => {
+    // Track exercise started in Amplitude
+    track("Program_ExerciseStarted", {
+      exercise_type: exerciseType,
+      day: currentDay,
+    });
+
     await startActivity({
       activityType: exerciseType,
       context: "managing_anxiety",

@@ -3,11 +3,17 @@
  *
  * Centralized observability for the SteadySelf app.
  * Handles logging, analytics, performance metrics, and crash reporting.
- * Sends data to Supabase in production.
+ * Sends data to Supabase AND Amplitude.
  */
 import { Platform } from "react-native";
 import { supabase } from "../../../lib/supabase";
 import { LogEntry, getQueuedLogs, clearLogQueue } from "./logger";
+import {
+  initializeAmplitude,
+  track as amplitudeTrack,
+  trackScreen as amplitudeTrackScreen,
+  type AmplitudeEvent,
+} from "../../../lib/amplitude";
 
 // Lazy load expo modules to avoid crashes when native modules aren't available
 function getDeviceModule() {
@@ -91,6 +97,9 @@ class ObservabilityService {
    */
   initialize(): void {
     if (this.isInitialized) return;
+
+    // Initialize Amplitude analytics
+    initializeAmplitude();
 
     // Start periodic log flushing in production
     if (!__DEV__) {
@@ -204,7 +213,22 @@ class ObservabilityService {
       `${event.eventCategory || "app"}:${event.eventName}`,
     );
 
-    // Skip in development
+    // Also send to Amplitude (works in both dev and prod)
+    // Convert event name to Amplitude format if it's a screen view
+    if (event.eventName === "screen_view" && event.screenName) {
+      amplitudeTrackScreen(event.screenName, event.eventData as Record<string, string | number | boolean> | undefined);
+    } else {
+      // For other events, send as-is or map to Amplitude event type
+      const amplitudeEventName = this.mapToAmplitudeEvent(event);
+      if (amplitudeEventName) {
+        amplitudeTrack(amplitudeEventName, {
+          ...event.eventData,
+          screen_name: event.screenName,
+        } as Record<string, string | number | boolean>);
+      }
+    }
+
+    // Skip Supabase in development
     if (__DEV__) {
       console.log("[Analytics]", event.eventName, event.eventData);
       return;
@@ -229,6 +253,20 @@ class ObservabilityService {
         console.error("[Observability] Error tracking event:", error);
       }
     }
+  }
+
+  /**
+   * Map observability event names to Amplitude event types
+   */
+  private mapToAmplitudeEvent(event: AnalyticsEvent): AmplitudeEvent | null {
+    // Map common event patterns to Amplitude events
+    const eventMap: Record<string, AmplitudeEvent> = {
+      // User actions
+      button_tap: "Screen_Viewed", // Button taps tracked via screen context
+      // Add more mappings as needed
+    };
+
+    return eventMap[event.eventName] || null;
   }
 
   /**

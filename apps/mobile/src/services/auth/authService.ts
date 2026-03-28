@@ -7,6 +7,7 @@
 import { AuthChangeEvent, Session, User } from "@supabase/supabase-js";
 import { supabase } from "../../../lib/supabase";
 import { createLogger } from "../core/logger";
+import { identifyUser, resetUser, track } from "../../../lib/amplitude";
 import {
   AppError,
   ErrorCode,
@@ -96,6 +97,15 @@ class AuthService {
           error: null,
           isLoading: false,
         });
+
+        // Identify user in Amplitude for analytics
+        if (session?.user) {
+          identifyUser(session.user.id, {
+            email: session.user.email,
+            createdAt: session.user.created_at,
+            displayName: session.user.user_metadata?.display_name,
+          });
+        }
         break;
 
       case "SIGNED_OUT":
@@ -106,6 +116,9 @@ class AuthService {
           error: null,
           isLoading: false,
         });
+
+        // Reset Amplitude user on sign out
+        resetUser();
         break;
 
       case "USER_UPDATED":
@@ -202,6 +215,7 @@ class AuthService {
       };
     }
 
+    track("Auth_SignUp_Started", { method: "email" });
     this.updateState({ isLoading: true, error: null });
 
     try {
@@ -231,6 +245,7 @@ class AuthService {
           isLoading: false,
         });
 
+        track("Auth_SignUp_Failed", { method: "email", error: appError.userMessage });
         return {
           success: false,
           requiresEmailVerification: false,
@@ -246,6 +261,7 @@ class AuthService {
         isLoading: false,
       });
 
+      track("Auth_SignUp_Completed", { method: "email", requires_verification: requiresEmailVerification });
       return {
         success: true,
         requiresEmailVerification,
@@ -261,6 +277,7 @@ class AuthService {
         isLoading: false,
       });
 
+      track("Auth_SignUp_Failed", { method: "email", error: message });
       return {
         success: false,
         requiresEmailVerification: false,
@@ -281,6 +298,7 @@ class AuthService {
       return { success: false, user: null, error: validation.error };
     }
 
+    track("Auth_SignIn_Started", { method: "email" });
     this.updateState({ isLoading: true, error: null });
 
     try {
@@ -306,9 +324,11 @@ class AuthService {
           isLoading: false,
         });
 
+        track("Auth_SignIn_Failed", { method: "email", error: appError.userMessage });
         return { success: false, user: null, error: appError.userMessage };
       }
 
+      track("Auth_SignIn_Completed", { method: "email" });
       return { success: true, user: authData.user };
     } catch (error) {
       logger.error("signInWithEmail", "Unexpected error", error);
@@ -324,6 +344,7 @@ class AuthService {
         isLoading: false,
       });
 
+      track("Auth_SignIn_Failed", { method: "email", error: appError.userMessage });
       return { success: false, user: null, error: appError.userMessage };
     }
   }
@@ -334,6 +355,13 @@ class AuthService {
   async signInWithOAuth(
     provider: Exclude<AuthProvider, "email">,
   ): Promise<SignInResult> {
+    // Track Google auth specifically, or generic OAuth for others
+    if (provider === "google") {
+      track("Auth_Google_Started");
+    } else {
+      track("Auth_SignIn_Started", { method: provider });
+    }
+
     this.updateState({ isLoading: true, error: null });
 
     try {
@@ -353,6 +381,12 @@ class AuthService {
           isLoading: false,
         });
 
+        if (provider === "google") {
+          track("Auth_Google_Failed", { error: appError.userMessage });
+        } else {
+          track("Auth_SignIn_Failed", { method: provider, error: appError.userMessage });
+        }
+
         return {
           success: false,
           user: null,
@@ -361,6 +395,7 @@ class AuthService {
       }
 
       // OAuth redirects to the provider - the result comes through onAuthStateChange
+      // Success tracking happens in handleAuthChange when SIGNED_IN event fires
       return {
         success: true,
         user: null, // User will be set after redirect
@@ -373,6 +408,12 @@ class AuthService {
         error: message,
         isLoading: false,
       });
+
+      if (provider === "google") {
+        track("Auth_Google_Failed", { error: message });
+      } else {
+        track("Auth_SignIn_Failed", { method: provider, error: message });
+      }
 
       return {
         success: false,
@@ -452,6 +493,7 @@ class AuthService {
     try {
       await supabase.auth.signOut();
       // State will be updated by onAuthStateChange
+      track("Auth_SignOut_Completed");
     } catch (error) {
       // Force local state to unauthenticated even if API call failed
       this.updateState({
@@ -461,6 +503,8 @@ class AuthService {
         error: null,
         isLoading: false,
       });
+      // Still track signout even if API call failed
+      track("Auth_SignOut_Completed");
     }
   }
 
