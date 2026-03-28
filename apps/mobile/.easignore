@@ -1,0 +1,23 @@
+# EAS Build ignore file
+# When .easignore exists, EAS uses ONLY this file (not .gitignore)
+
+# Dependencies (installed fresh on EAS)
+node_modules/
+
+# Build artifacts
+dist/
+web-build/
+.expo/
+
+# Logs and caches
+*.log
+.DS_Store
+.metro-health-check*
+
+# Credentials (handled by EAS)
+*.p8
+*.p12
+*.key
+*.mobileprovision
+*.jks
+google-service-account.json
