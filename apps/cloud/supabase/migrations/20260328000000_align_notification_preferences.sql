@@ -36,6 +36,9 @@ COMMENT ON COLUMN public.user_preferences.steady_plan_enabled IS 'My Steady Plan
 -- UPDATE DATABASE FUNCTIONS
 -- ============================================================================
 
+-- Drop old function signature (had weekly_insights_enabled instead of new params)
+DROP FUNCTION IF EXISTS public.update_preferences(boolean, boolean, boolean, text, boolean, boolean, boolean);
+
 -- Update preferences function with new notification columns
 CREATE OR REPLACE FUNCTION public.update_preferences(
   p_haptics_enabled BOOLEAN DEFAULT NULL,
