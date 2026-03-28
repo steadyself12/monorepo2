@@ -33,7 +33,10 @@ import {
   addNotificationReceivedListener,
   getLastNotificationResponse,
   clearBadge,
+  scheduleNotifications,
+  checkPermissions,
 } from "./src/services/notifications";
+import { api } from "./src/services/api";
 import { initSentry, withSentryErrorBoundary } from "./lib/sentry";
 
 // Initialize Sentry as early as possible
@@ -125,6 +128,38 @@ function App() {
       receivedCleanup();
     };
   }, []);
+
+  // Restore notification schedules when user is authenticated
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const restoreNotifications = async () => {
+      try {
+        // Check if we have notification permission
+        const hasPermission = await checkPermissions();
+        if (!hasPermission) {
+          if (__DEV__) console.log("No notification permission, skipping restore");
+          return;
+        }
+
+        // Fetch user preferences from Supabase
+        const prefs = await api.preferences.get();
+
+        // Schedule notifications based on saved preferences
+        await scheduleNotifications({
+          dailyCheckIns: prefs.daily_checkin_enabled,
+          groundingPrompts: prefs.grounding_prompts_enabled,
+          mySteadyPlan: prefs.steady_plan_enabled,
+        });
+
+        if (__DEV__) console.log("Notifications restored from preferences");
+      } catch (error) {
+        if (__DEV__) console.error("Failed to restore notifications:", error);
+      }
+    };
+
+    restoreNotifications();
+  }, [isAuthenticated]);
 
   useEffect(() => {
     // Hide splash screen once fonts AND initial auth state are ready

@@ -212,7 +212,9 @@ export const SettingsFlow: React.FC<SettingsFlowProps> = ({
     try {
       // Save to backend
       await updatePreferences({
-        dailyCheckinEnabled: prefs.mySteadyPlan,
+        dailyCheckinEnabled: prefs.dailyCheckIns,
+        groundingPromptsEnabled: prefs.groundingPrompts,
+        steadyPlanEnabled: prefs.mySteadyPlan,
       });
 
       // Schedule/cancel notifications based on new preferences
@@ -299,8 +301,8 @@ export const SettingsFlow: React.FC<SettingsFlowProps> = ({
           <NotificationsSettings
             preferences={{
               dailyCheckIns: preferences?.daily_checkin_enabled ?? true,
-              groundingPrompts: true,
-              mySteadyPlan: preferences?.daily_checkin_enabled ?? true,
+              groundingPrompts: preferences?.grounding_prompts_enabled ?? true,
+              mySteadyPlan: preferences?.steady_plan_enabled ?? true,
             }}
             onBack={handleBack}
             onPreferencesChange={handlePreferencesChange}

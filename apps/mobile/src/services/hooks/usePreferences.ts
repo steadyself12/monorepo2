@@ -17,7 +17,8 @@ export interface UsePreferencesReturn {
     audioEnabled?: boolean;
     dailyCheckinEnabled?: boolean;
     dailyCheckinTime?: string;
-    weeklyInsightsEnabled?: boolean;
+    groundingPromptsEnabled?: boolean;
+    steadyPlanEnabled?: boolean;
     analyticsEnabled?: boolean;
     crashReportingEnabled?: boolean;
   }) => Promise<void>;
@@ -51,7 +52,8 @@ export function usePreferences(): UsePreferencesReturn {
     audioEnabled?: boolean;
     dailyCheckinEnabled?: boolean;
     dailyCheckinTime?: string;
-    weeklyInsightsEnabled?: boolean;
+    groundingPromptsEnabled?: boolean;
+    steadyPlanEnabled?: boolean;
     analyticsEnabled?: boolean;
     crashReportingEnabled?: boolean;
   }) => {

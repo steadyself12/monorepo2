@@ -100,7 +100,8 @@ export interface UserPreferences {
   audio_enabled: boolean;
   daily_checkin_enabled: boolean;
   daily_checkin_time: string | null;
-  weekly_insights_enabled: boolean;
+  grounding_prompts_enabled: boolean;
+  steady_plan_enabled: boolean;
   analytics_enabled: boolean;
   crash_reporting_enabled: boolean;
   created_at: string;
@@ -573,7 +574,8 @@ export const api = {
       audioEnabled?: boolean;
       dailyCheckinEnabled?: boolean;
       dailyCheckinTime?: string;
-      weeklyInsightsEnabled?: boolean;
+      groundingPromptsEnabled?: boolean;
+      steadyPlanEnabled?: boolean;
       analyticsEnabled?: boolean;
       crashReportingEnabled?: boolean;
     }): Promise<UserPreferences> {
@@ -582,7 +584,8 @@ export const api = {
         p_audio_enabled: params.audioEnabled,
         p_daily_checkin_enabled: params.dailyCheckinEnabled,
         p_daily_checkin_time: params.dailyCheckinTime,
-        p_weekly_insights_enabled: params.weeklyInsightsEnabled,
+        p_grounding_prompts_enabled: params.groundingPromptsEnabled,
+        p_steady_plan_enabled: params.steadyPlanEnabled,
         p_analytics_enabled: params.analyticsEnabled,
         p_crash_reporting_enabled: params.crashReportingEnabled,
       });
