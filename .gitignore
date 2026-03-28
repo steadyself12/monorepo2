@@ -18,6 +18,3 @@ android/sentry.properties
 
 # Temp files
 *.tmp
-SamsaraVoiceInput.tsx
-app-icon.png
-generate-jwt.js
