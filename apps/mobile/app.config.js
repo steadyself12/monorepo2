@@ -10,11 +10,12 @@
 
 const IS_DEV = process.env.APP_ENV !== "production";
 
-// Bundle identifiers
-const BUNDLE_ID = IS_DEV ? "com.steadyself.app.dev" : "com.steadyself.app";
+// Bundle identifier - SAME for all builds
+// We use TestFlight/Play Store tracks to separate internal vs public
+const BUNDLE_ID = "com.steadyself.app";
 
-// App display name
-const APP_NAME = IS_DEV ? "SteadySelf DEV" : "SteadySelf";
+// App display name - SAME for all builds
+const APP_NAME = "SteadySelf";
 
 // Sentry project
 const SENTRY_PROJECT = IS_DEV ? "steadyself-dev" : "steadyself-prod";
