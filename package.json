@@ -12,7 +12,8 @@
     "dev": "turbo run dev --parallel",
     "lint": "eslint .",
     "android": "expo run:android",
-    "ios": "expo run:ios"
+    "ios": "expo run:ios",
+    "postinstall": "node scripts/fix-expo-symlinks.js"
   },
   "devDependencies": {
     "eslint": "^8.0.0",

@@ -16,7 +16,8 @@ import {
 } from "../../primitives";
 import { Checkbox } from "../../components/Checkbox";
 import { Button } from "../../components/Button";
-import { Linking, Text } from "react-native";
+import { Linking, Text, ScrollView } from "react-native";
+import { track } from "../../../lib/amplitude";
 
 // ============================================
 // TYPES
@@ -51,50 +52,62 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
     Linking.openURL(privacyUrl);
   };
 
+  const handleContinue = () => {
+    track("mobile_onboarding_terms_and_conditions_accepted");
+    onContinue?.();
+  };
+
   return (
     <Screen>
       <Flex flex={1} px="default" mt="default">
-        {/* Header */}
-        <Flex gap="md" pt="default" mb="lg">
-          <Box style={{ alignSelf: "flex-start" }}>
-            <Logo size="md" />
-          </Box>
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ flexGrow: 1 }}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+        >
+          {/* Header */}
+          <Flex gap="md" pt="default" mb="lg">
+            <Box style={{ alignSelf: "flex-start" }}>
+              <Logo size="md" />
+            </Box>
 
-          <Typography variant="h2" color="primary">
-            Terms & Privacy
-          </Typography>
-        </Flex>
-
-        {/* Content */}
-        <Flex gap="lg" flex={1}>
-          {/* Section 1 */}
-          <Flex gap="sm">
-            <Typography variant="h4" color="primary">
-              Your data is yours
-            </Typography>
-            <Typography variant="body" color="secondary">
-              Your data is kept on your device (meaning we don't send it to our
-              servers). We won't sell your data or use it in any way without
-              your permission. For research purposes, we collect non-identifying
-              information about app usage.
+            <Typography variant="h2" color="primary">
+              Terms & Privacy
             </Typography>
           </Flex>
 
-          {/* Section 2 */}
-          <Flex gap="sm">
-            <Typography variant="h4" color="primary">
-              steadyself isn't the same thing as therapy
-            </Typography>
-            <Typography variant="body" color="secondary">
-              The advice in this app is intended for general information
-              purposes only. Please don't rely upon this information in the same
-              way you would a medical.
-            </Typography>
-          </Flex>
-        </Flex>
+          {/* Content */}
+          <Flex gap="lg" flex={1}>
+            {/* Section 1 */}
+            <Flex gap="sm">
+              <Typography variant="h4" color="primary">
+                Your data is yours
+              </Typography>
+              <Typography variant="body" color="secondary">
+                Your data is kept on your device (meaning we don't send it to our
+                servers). We won't sell your data or use it in any way without
+                your permission. For research purposes, we collect non-identifying
+                information about app usage.
+              </Typography>
+            </Flex>
 
-        {/* Consent Checkbox and Button */}
-        <Flex gap="md" pt="default" pb="sm">
+            {/* Section 2 */}
+            <Flex gap="sm">
+              <Typography variant="h4" color="primary">
+                steadyself isn't the same thing as therapy
+              </Typography>
+              <Typography variant="body" color="secondary">
+                The advice in this app is intended for general information
+                purposes only. Please don't rely upon this information in the same
+                way you would medical advice.
+              </Typography>
+            </Flex>
+          </Flex>
+        </ScrollView>
+
+        {/* Consent Checkbox and Button - Fixed at bottom */}
+        <Flex gap="md" pt="md" pb="sm">
           <Flex row align="flex-start" gap="sm">
             <Box style={{ marginTop: 2 }}>
               <Checkbox checked={isAgreed} onCheckedChange={setIsAgreed} />
@@ -138,7 +151,7 @@ export const OnboardingTermsPrivacy: React.FC<OnboardingTermsPrivacyProps> = ({
           <Button
             label="Continue"
             variant="filled"
-            onPress={onContinue}
+            onPress={handleContinue}
             disabled={!isAgreed}
             fullWidth
             style={{

@@ -18,7 +18,8 @@ import {
 import { IconButton } from '../../components/IconButton';
 import { ProgressBar } from '../../components/ProgressBar';
 import { Button } from '../../components/Button';
-import { TouchableOpacity } from 'react-native';
+import { TouchableOpacity, ScrollView } from 'react-native';
+import { track } from '../../../lib/amplitude';
 
 // ============================================
 // TYPES
@@ -45,6 +46,15 @@ const OPTIONS = [
   "I want to check in and see how I'm really feeling",
 ];
 
+// Map option text to analytics keys
+const OPTION_KEYS: Record<string, string> = {
+  "I experience panic attacks and want help steadying myself": "panic_attacks",
+  "I'm feeling anxious and want to steady my mind": "feeling_anxious",
+  "I can feel panic rising and want to calm my body": "calm_body",
+  "I want tools to stay steady and focused through the day": "stay_steady",
+  "I want to check in and see how I'm really feeling": "check_in_with_myself",
+};
+
 // ============================================
 // ONBOARDING WHAT BRINGS YOU SCREEN
 // ============================================
@@ -66,6 +76,9 @@ export const OnboardingWhatBringsYou: React.FC<OnboardingWhatBringsYouProps> = (
 
   const handleContinue = () => {
     if (selectedOptions.length > 0) {
+      // Map selected options to their analytics keys
+      const clickedItems = selectedOptions.map(option => OPTION_KEYS[option] || option);
+      track("mobile_onboarding_what_brings_you_here", { clicked_item: clickedItems });
       onContinue?.(selectedOptions);
     }
   };
@@ -100,38 +113,45 @@ export const OnboardingWhatBringsYou: React.FC<OnboardingWhatBringsYouProps> = (
       </Flex>
 
       <Flex flex={1} px="default">
-        {/* Options */}
-        <Flex gap="sm" flex={1} py="lg">
-          {OPTIONS.map((option, index) => {
-            const isSelected = selectedOptions.includes(option);
-            return (
-              <TouchableOpacity
-                key={index}
-                onPress={() => toggleOption(option)}
-                activeOpacity={0.7}
-              >
-                <Box
-                  p="sm"
-                  borderRadius={radius.md}
-                  borderWidth={isSelected ? 2 : 1}
-                  borderColor={isSelected ? colors.accent.purple : colors.neutralLight[500]}
-                  bg={isSelected ? colors.tints.purple24 : undefined}
+        {/* Scrollable Options */}
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingVertical: 16 }}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+        >
+          <Flex gap="sm">
+            {OPTIONS.map((option, index) => {
+              const isSelected = selectedOptions.includes(option);
+              return (
+                <TouchableOpacity
+                  key={index}
+                  onPress={() => toggleOption(option)}
+                  activeOpacity={0.7}
                 >
-                  <Typography
-                    variant="body"
-                    color="primary"
-                    style={{ textAlign: 'left' }}
+                  <Box
+                    p="sm"
+                    borderRadius={radius.md}
+                    borderWidth={isSelected ? 2 : 1}
+                    borderColor={isSelected ? colors.accent.purple : colors.neutralLight[500]}
+                    bg={isSelected ? colors.tints.purple24 : undefined}
                   >
-                    {option}
-                  </Typography>
-                </Box>
-              </TouchableOpacity>
-            );
-          })}
-        </Flex>
+                    <Typography
+                      variant="body"
+                      color="primary"
+                      style={{ textAlign: 'left' }}
+                    >
+                      {option}
+                    </Typography>
+                  </Box>
+                </TouchableOpacity>
+              );
+            })}
+          </Flex>
+        </ScrollView>
 
-        {/* Continue Button - Moved down with spacing */}
-        <Flex px="default" pt="lg" pb="sm">
+        {/* Continue Button - Fixed at bottom */}
+        <Flex pt="md" pb="sm">
           <Button
             label="Continue"
             variant="filled"

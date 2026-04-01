@@ -14,8 +14,8 @@ const IS_DEV = process.env.APP_ENV !== "production";
 // We use TestFlight/Play Store tracks to separate internal vs public
 const BUNDLE_ID = "com.steadyself.app";
 
-// App display name - SAME for all builds
-const APP_NAME = "SteadySelf";
+// App display name - SAME for all builds (lowercase per brand guidelines)
+const APP_NAME = "steadyself";
 
 // Sentry project
 const SENTRY_PROJECT = IS_DEV ? "steadyself-dev" : "steadyself-prod";
@@ -43,13 +43,14 @@ export default {
       bundleIdentifier: BUNDLE_ID,
       buildNumber: "1",
       usesAppleSignIn: true,
+      icon: "./assets/icon.png",
       infoPlist: {
         NSSpeechRecognitionUsageDescription:
-          "SteadySelf uses speech recognition to allow you to speak with Samsara, your mental health companion.",
+          "steadyself uses speech recognition to allow you to speak with Samsara, your mental health companion.",
         NSMicrophoneUsageDescription:
-          "SteadySelf needs microphone access so you can speak with Samsara during voice sessions.",
+          "steadyself needs microphone access so you can speak with Samsara during voice sessions.",
         NSPhotoLibraryUsageDescription:
-          "SteadySelf allows you to save and share inspirational quotes as images.",
+          "steadyself allows you to save and share inspirational quotes as images.",
         ITSAppUsesNonExemptEncryption: false,
         UIBackgroundModes: ["remote-notification", "audio"],
       },
@@ -97,6 +98,15 @@ export default {
     web: {
       favicon: "./assets/favicon.png",
     },
+    // OTA Updates configuration
+    updates: {
+      enabled: true,
+      fallbackToCacheTimeout: 0,
+      url: "https://u.expo.dev/a2b2db78-9d4d-4968-bd0d-3243f3b77716",
+    },
+    runtimeVersion: {
+      policy: "appVersion",
+    },
     extra: {
       eas: {
         projectId: "a2b2db78-9d4d-4968-bd0d-3243f3b77716",
@@ -111,7 +121,7 @@ export default {
         "expo-audio",
         {
           microphonePermission:
-            "SteadySelf needs microphone access for voice sessions with Samsara.",
+            "steadyself needs microphone access for voice sessions with Samsara.",
           enableBackgroundPlayback: true,
         },
       ],
@@ -128,12 +138,13 @@ export default {
         "expo-speech-recognition",
         {
           microphonePermission:
-            "SteadySelf needs microphone access so you can speak with Samsara during voice sessions.",
+            "steadyself needs microphone access so you can speak with Samsara during voice sessions.",
           speechRecognitionPermission:
-            "SteadySelf uses speech recognition to allow you to speak with Samsara, your mental health companion.",
+            "steadyself uses speech recognition to allow you to speak with Samsara, your mental health companion.",
         },
       ],
       "expo-secure-store",
+      "expo-updates",
       [
         "@react-native-google-signin/google-signin",
         {

@@ -18,7 +18,8 @@ import {
 import { IconButton } from "../../components/IconButton";
 import { ProgressBar } from "../../components/ProgressBar";
 import { Button } from "../../components/Button";
-import { TouchableOpacity, StyleSheet, View, ViewStyle } from "react-native";
+import { TouchableOpacity, StyleSheet, View, ViewStyle, ScrollView } from "react-native";
+import { track } from "../../../lib/amplitude";
 
 // Safe BlurView wrapper that falls back to a View if native module isn't ready
 const SafeBlurView: React.FC<{
@@ -95,6 +96,10 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
 
   const handleContinue = () => {
     if (selectedPlan) {
+      track("mobile_onboarding_pricing_plan_clicked", {
+        plan: selectedPlan,
+        basis: billing,
+      });
       onSelectPlan?.(selectedPlan, billing);
     }
   };
@@ -129,114 +134,130 @@ export const OnboardingSubscription: React.FC<OnboardingSubscriptionProps> = ({
         </Typography>
       </Flex>
 
-      <Flex flex={1} px="default" pb="default" justify="space-between">
-        {/* Billing Toggle */}
-        <Flex row gap="xs">
-          <TouchableOpacity
-            style={[
-              styles.toggleButton,
-              billing === "monthly" && styles.toggleButtonActive,
-            ]}
-            onPress={() => setBilling("monthly")}
-          >
-            <Typography
-              variant="body"
-              color={billing === "monthly" ? "black" : "secondary"}
+      <Flex flex={1} px="default">
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ flexGrow: 1, paddingBottom: 8 }}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
+        >
+          {/* Billing Toggle */}
+          <Flex row gap="xs" pb="md">
+            <TouchableOpacity
+              style={[
+                styles.toggleButton,
+                billing === "monthly" && styles.toggleButtonActive,
+              ]}
+              onPress={() => setBilling("monthly")}
             >
-              Monthly
-            </Typography>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[
-              styles.toggleButton,
-              billing === "annual" && styles.toggleButtonActive,
-            ]}
-            onPress={() => setBilling("annual")}
-          >
-            <Typography
-              variant="body"
-              color={billing === "annual" ? "black" : "secondary"}
-            >
-              Annual
-            </Typography>
-          </TouchableOpacity>
-        </Flex>
-
-        {/* Plan Cards */}
-        <Flex gap="sm" flex={1} justify="center">
-          {PLANS.map((plan) => {
-            const isSelected = selectedPlan === plan.id;
-            const price =
-              billing === "monthly" ? plan.monthlyPrice : plan.annualPrice;
-
-            return (
-              <TouchableOpacity
-                key={plan.id}
-                onPress={() => setSelectedPlan(plan.id)}
-                activeOpacity={0.8}
+              <Typography
+                variant="body"
+                color={billing === "monthly" ? "black" : "secondary"}
               >
-                <Box
-                  borderRadius={radius.md}
-                  borderWidth={isSelected ? 2 : 1}
-                  borderColor={
-                    isSelected ? colors.accent.purple : colors.neutralDark[300]
-                  }
-                  overflow="hidden"
-                >
-                  <SafeBlurView
-                    intensity={20}
-                    tint="dark"
-                    style={{
-                      padding: 16,
-                      backgroundColor: isSelected
-                        ? "rgba(163, 141, 242, 0.15)"
-                        : "rgba(42, 42, 42, 0.6)",
-                    }}
-                  >
-                    <Flex row justify="space-between" align="center">
-                      <Flex flex={1} gap="xs">
-                        <Typography
-                          variant="h2"
-                          color="primary"
-                          style={{ fontSize: 24 }}
-                        >
-                          {plan.name}
-                        </Typography>
-                        <Typography variant="body-sm" color="secondary">
-                          {plan.description}
-                        </Typography>
-                      </Flex>
-                      <Flex align="flex-end" gap="xxs">
-                        <Typography variant="body-lg-semibold" color="primary">
-                          {price}
-                        </Typography>
-                        <Typography variant="body-sm" color="secondary">
-                          month
-                        </Typography>
-                      </Flex>
-                    </Flex>
-                  </SafeBlurView>
-                </Box>
-              </TouchableOpacity>
-            );
-          })}
-        </Flex>
+                Monthly
+              </Typography>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[
+                styles.toggleButton,
+                billing === "annual" && styles.toggleButtonActive,
+              ]}
+              onPress={() => setBilling("annual")}
+            >
+              <Typography
+                variant="body"
+                color={billing === "annual" ? "black" : "secondary"}
+              >
+                Annual
+              </Typography>
+            </TouchableOpacity>
+          </Flex>
 
-        {/* Continue Button */}
-        <Button
-          label="Start your 7-day free trial"
-          variant="filled"
-          onPress={handleContinue}
-          disabled={!selectedPlan}
-          fullWidth
-          style={{
-            backgroundColor: colors.product.white,
-            opacity: selectedPlan ? 1 : 0.5,
-          }}
-          labelStyle={{
-            color: colors.product.black,
-          }}
-        />
+          {/* Plan Cards */}
+          <Flex gap="sm">
+            {PLANS.map((plan) => {
+              const isSelected = selectedPlan === plan.id;
+              const price =
+                billing === "monthly" ? plan.monthlyPrice : plan.annualPrice;
+
+              return (
+                <TouchableOpacity
+                  key={plan.id}
+                  onPress={() => setSelectedPlan(plan.id)}
+                  activeOpacity={0.8}
+                >
+                  <Box
+                    borderRadius={radius.md}
+                    borderWidth={isSelected ? 2 : 1}
+                    borderColor={
+                      isSelected ? colors.accent.purple : colors.neutralDark[300]
+                    }
+                    overflow="hidden"
+                  >
+                    <SafeBlurView
+                      intensity={20}
+                      tint="dark"
+                      style={{
+                        padding: 16,
+                        backgroundColor: isSelected
+                          ? "rgba(163, 141, 242, 0.15)"
+                          : "rgba(42, 42, 42, 0.6)",
+                      }}
+                    >
+                      <Flex row justify="space-between" align="center">
+                        <Flex flex={1} gap="xs">
+                          <Typography
+                            variant="h2"
+                            color="primary"
+                            style={{ fontSize: 24 }}
+                          >
+                            {plan.name}
+                          </Typography>
+                          <Typography variant="body-sm" color="secondary">
+                            {plan.description}
+                          </Typography>
+                        </Flex>
+                        <Flex align="flex-end" gap="xxs">
+                          <Typography variant="body-lg-semibold" color="primary">
+                            {price}
+                          </Typography>
+                          <Typography variant="body-sm" color="secondary">
+                            month
+                          </Typography>
+                        </Flex>
+                      </Flex>
+                    </SafeBlurView>
+                  </Box>
+                </TouchableOpacity>
+              );
+            })}
+          </Flex>
+
+          {/* Beta Access Info */}
+          <Flex align="center" py="md">
+            <Typography variant="body-sm" color="secondary">
+              Select any plan for beta
+            </Typography>
+          </Flex>
+        </ScrollView>
+
+        {/* Continue Button - Fixed at bottom */}
+        <Flex pb="sm">
+          <Button
+            label="Start your exclusive beta access"
+            variant="filled"
+            onPress={handleContinue}
+            disabled={!selectedPlan}
+            fullWidth
+            style={{
+              backgroundColor: colors.product.white,
+              opacity: selectedPlan ? 1 : 0.5,
+            }}
+            labelStyle={{
+              color: colors.product.black,
+            }}
+          />
+        </Flex>
       </Flex>
 
       <HomeIndicator />

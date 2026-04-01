@@ -5,7 +5,7 @@
  * Based on Figma design: node 135-21852
  */
 import React from "react";
-import { TouchableOpacity, Text } from "react-native";
+import { TouchableOpacity, Text, ScrollView, useWindowDimensions } from "react-native";
 import {
   Screen,
   HomeIndicator,
@@ -24,6 +24,7 @@ import {
   YinYangIcon,
   SproutIcon,
 } from "../../primitives";
+import { track } from "../../../lib/amplitude";
 
 // ============================================
 // TYPES
@@ -92,6 +93,16 @@ export const OnboardingWeAreHere: React.FC<OnboardingWeAreHereProps> = ({
   currentStep = 2,
   totalSteps = 5,
 }) => {
+  const { height: screenHeight } = useWindowDimensions();
+  // Calculate card height based on screen size - smaller screens get smaller cards
+  const cardHeight = screenHeight < 700 ? 140 : screenHeight < 800 ? 160 : 180;
+  const iconSize = screenHeight < 700 ? 48 : 64;
+
+  const handleContinue = () => {
+    track("mobile_onboarding_help_you_steady_continue");
+    onContinue?.();
+  };
+
   return (
     <Screen>
       {/* Header with Progress */}
@@ -111,80 +122,93 @@ export const OnboardingWeAreHere: React.FC<OnboardingWeAreHereProps> = ({
         <Box width={48} height={48} />
       </Flex>
 
-      {/* Title - Bigger and Centered */}
-      <Flex align="center" px="default" pt="default" pb="lg">
-        <Typography
-          variant="h1"
-          color="primary"
-          style={{ textAlign: "center" }}
+      <Flex flex={1} px="default">
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ flexGrow: 1 }}
+          showsVerticalScrollIndicator={false}
+          bounces={false}
         >
-          We're here to{"\n"}help you steady:
-        </Typography>
-      </Flex>
-
-      <Flex flex={1} px="default" pb="default" justify="space-between">
-        {/* Benefit Cards Grid - 2x2 */}
-        <Flex
-          row
-          wrap="wrap"
-          gap="sm"
-          justify="space-between"
-          align="flex-start"
-        >
-          {BENEFITS.map((benefit, index) => (
-            <Box
-              key={index}
-              bg={colors.product.darkElevated}
-              borderRadius={radius.md}
-              p="default"
-              width="48%"
-              height={200}
+          {/* Title - Bigger and Centered */}
+          <Flex align="center" pt="sm" pb="md">
+            <Typography
+              variant="h1"
+              color="primary"
+              style={{ textAlign: "center" }}
             >
-              <Flex gap="md" align="flex-start" flex={1}>
-                {/* Icon with dark circular background - color is in the icon itself */}
-                <Box
-                  bg={colors.product.darkSurface}
-                  borderRadius={999}
-                  width={64}
-                  height={64}
-                  style={{
-                    alignItems: "center",
-                    justifyContent: "center",
-                  }}
-                >
-                  {renderIcon(benefit.icon, benefit.iconColor, 32)}
-                </Box>
-                <Typography variant="body" color="primary">
-                  {benefit.title}
-                </Typography>
-              </Flex>
-            </Box>
-          ))}
-        </Flex>
+              We're here to{"\n"}help you steady:
+            </Typography>
+          </Flex>
 
-        {/* Continue Button */}
-        <TouchableOpacity
-          onPress={onContinue}
-          activeOpacity={0.7}
-          style={{
-            backgroundColor: colors.product.white,
-            height: 56,
-            borderRadius: 28,
-            alignItems: "center",
-            justifyContent: "center",
-            marginBottom: 12,
-          }}
-        >
-          <Text
+          {/* Benefit Cards Grid - 2x2 */}
+          <Flex
+            row
+            wrap="wrap"
+            gap="sm"
+            justify="space-between"
+            align="flex-start"
+            style={{ paddingBottom: 16 }}
+          >
+            {BENEFITS.map((benefit, index) => (
+              <Box
+                key={index}
+                bg={colors.product.darkElevated}
+                borderRadius={radius.md}
+                p="sm"
+                width="48%"
+                style={{ minHeight: cardHeight }}
+              >
+                <Flex gap="sm" align="flex-start" flex={1}>
+                  {/* Icon with dark circular background */}
+                  <Box
+                    bg={colors.product.darkSurface}
+                    borderRadius={999}
+                    width={iconSize}
+                    height={iconSize}
+                    style={{
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    {renderIcon(benefit.icon, benefit.iconColor, iconSize * 0.5)}
+                  </Box>
+                  <Typography
+                    variant="body"
+                    color="primary"
+                    style={{ fontSize: screenHeight < 700 ? 14 : 16 }}
+                  >
+                    {benefit.title}
+                  </Typography>
+                </Flex>
+              </Box>
+            ))}
+          </Flex>
+        </ScrollView>
+
+        {/* Continue Button - Fixed at bottom */}
+        <Flex pt="sm" pb="sm">
+          <TouchableOpacity
+            onPress={handleContinue}
+            activeOpacity={0.7}
             style={{
-              color: colors.product.black,
-              fontSize: 16,
-              fontWeight: "600",
+              backgroundColor: colors.product.white,
+              height: 56,
+              borderRadius: 28,
+              alignItems: "center",
+              justifyContent: "center",
             }}
           >
-            Continue
-          </Text>
-        </TouchableOpacity>
+            <Text
+              style={{
+                color: colors.product.black,
+                fontSize: 16,
+                fontWeight: "600",
+              }}
+            >
+              Continue
+            </Text>
+          </TouchableOpacity>
+        </Flex>
       </Flex>
 
       <HomeIndicator />
