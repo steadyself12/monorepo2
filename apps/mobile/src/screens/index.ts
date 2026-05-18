@@ -1,5 +1,5 @@
 /**
- * SteadySelf - Screens
+ * steadyself - Screens
  *
  * All app screens organized by flow
  */

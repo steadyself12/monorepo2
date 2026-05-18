@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - BottomSheet
+ * steadyself Design System - BottomSheet
  *
  * Bottom sheet component for modal content
  * Based on Figma design specifications

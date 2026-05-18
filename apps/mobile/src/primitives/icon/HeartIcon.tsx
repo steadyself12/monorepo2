@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Heart Icon
+ * steadyself Design System - Heart Icon
  *
  * Custom heart icon for benefit cards
  */

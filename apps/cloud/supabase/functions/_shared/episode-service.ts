@@ -294,7 +294,7 @@ export async function learnFromEpisode(
     return;
   }
 
-  // Generate and store AI summary
+  // Generate and store AI summary with all extracted insights
   const summary = generateEpisodeSummary(episode, insights);
   await supabase
     .from("episodes")
@@ -302,10 +302,12 @@ export async function learnFromEpisode(
       ai_summary: summary,
       trigger_tags: insights.triggers,
       emotional_state: insights.emotions,
+      physical_symptoms: insights.physicalSymptoms,
+      situation: insights.situation,
     })
     .eq("id", episodeId);
 
-  console.log(`[EpisodeService] Learned from episode ${episodeId}`);
+  console.log(`[EpisodeService] Learned from episode ${episodeId}. Triggers: ${insights.triggers.join(", ")}, Emotions: ${insights.emotions.join(", ")}, Symptoms: ${insights.physicalSymptoms.join(", ")}`);
 }
 
 /**
@@ -314,8 +316,10 @@ export async function learnFromEpisode(
 function extractInsights(conversation: ConversationEntry[]): {
   triggers: string[];
   emotions: string[];
+  physicalSymptoms: string[];
   copingStrategies: string[];
   topics: string[];
+  situation: string | null;
 } {
   const userMessages = conversation
     .filter((e) => e.role === "user")
@@ -323,19 +327,24 @@ function extractInsights(conversation: ConversationEntry[]): {
 
   const allText = userMessages.join(" ");
 
-  // Trigger keywords
+  // Extract situation from first substantive user message (what's happening)
+  const firstMessage = conversation.find((e) => e.role === "user" && e.text.length > 20);
+  const situation = firstMessage ? firstMessage.text.substring(0, 500) : null;
+
+  // Trigger keywords - expanded patterns
   const triggerPatterns = [
-    { pattern: /work|job|boss|deadline|meeting/g, trigger: "work_stress" },
-    { pattern: /family|parent|mom|dad|sibling/g, trigger: "family" },
-    {
-      pattern: /relationship|partner|boyfriend|girlfriend/g,
-      trigger: "relationship",
-    },
-    { pattern: /money|financial|bills|debt/g, trigger: "financial" },
-    { pattern: /health|sick|pain|doctor/g, trigger: "health" },
-    { pattern: /sleep|insomnia|tired|exhausted/g, trigger: "sleep" },
-    { pattern: /social|people|crowd|public/g, trigger: "social" },
-    { pattern: /future|uncertain|unknown|worried/g, trigger: "uncertainty" },
+    { pattern: /work|job|boss|deadline|meeting|coworker|office|career/gi, trigger: "work_stress" },
+    { pattern: /family|parent|mom|dad|mother|father|sibling|brother|sister/gi, trigger: "family" },
+    { pattern: /relationship|partner|boyfriend|girlfriend|spouse|husband|wife|dating/gi, trigger: "relationship" },
+    { pattern: /money|financial|bills|debt|rent|mortgage|afford/gi, trigger: "financial" },
+    { pattern: /health|sick|pain|doctor|diagnosis|medical|illness/gi, trigger: "health" },
+    { pattern: /sleep|insomnia|tired|exhausted|can't sleep|waking up/gi, trigger: "sleep" },
+    { pattern: /social|people|crowd|public|party|gathering|event/gi, trigger: "social" },
+    { pattern: /future|uncertain|unknown|what if|worried about/gi, trigger: "uncertainty" },
+    { pattern: /school|exam|test|grade|college|university|study/gi, trigger: "academic" },
+    { pattern: /alone|lonely|no one|nobody|isolated/gi, trigger: "loneliness" },
+    { pattern: /decision|choice|choose|don't know what to do/gi, trigger: "decision_making" },
+    { pattern: /change|moving|new|transition|starting/gi, trigger: "life_change" },
   ];
 
   const triggers: string[] = [];
@@ -345,15 +354,18 @@ function extractInsights(conversation: ConversationEntry[]): {
     }
   }
 
-  // Emotion keywords
+  // Emotion keywords - expanded
   const emotionPatterns = [
-    { pattern: /anxious|anxiety|worried|nervous/g, emotion: "anxious" },
-    { pattern: /scared|fear|terrified|frightened/g, emotion: "fearful" },
-    { pattern: /overwhelmed|too much|can't cope/g, emotion: "overwhelmed" },
-    { pattern: /sad|depressed|down|hopeless/g, emotion: "sad" },
-    { pattern: /angry|frustrated|irritated/g, emotion: "angry" },
-    { pattern: /lonely|alone|isolated/g, emotion: "lonely" },
-    { pattern: /stressed|pressure|tense/g, emotion: "stressed" },
+    { pattern: /anxious|anxiety|worried|nervous|uneasy/gi, emotion: "anxious" },
+    { pattern: /scared|fear|terrified|frightened|afraid/gi, emotion: "fearful" },
+    { pattern: /overwhelmed|too much|can't cope|drowning/gi, emotion: "overwhelmed" },
+    { pattern: /sad|depressed|down|hopeless|low/gi, emotion: "sad" },
+    { pattern: /angry|frustrated|irritated|furious|mad/gi, emotion: "angry" },
+    { pattern: /lonely|alone|isolated|disconnected/gi, emotion: "lonely" },
+    { pattern: /stressed|pressure|tense|on edge/gi, emotion: "stressed" },
+    { pattern: /panic|panicking|freaking out/gi, emotion: "panicked" },
+    { pattern: /ashamed|embarrassed|guilty/gi, emotion: "ashamed" },
+    { pattern: /confused|lost|don't understand/gi, emotion: "confused" },
   ];
 
   const emotions: string[] = [];
@@ -363,27 +375,52 @@ function extractInsights(conversation: ConversationEntry[]): {
     }
   }
 
+  // Physical symptoms - NEW
+  const physicalSymptomPatterns = [
+    { pattern: /heart (racing|pounding|fast|beating)/gi, symptom: "racing_heart" },
+    { pattern: /can't breathe|short of breath|breathing (hard|fast)|hyperventilat/gi, symptom: "shortness_of_breath" },
+    { pattern: /shaking|trembling|shaky/gi, symptom: "trembling" },
+    { pattern: /sweating|sweaty|palms/gi, symptom: "sweating" },
+    { pattern: /dizzy|lightheaded|faint/gi, symptom: "dizziness" },
+    { pattern: /chest (pain|tight|pressure)|tight chest/gi, symptom: "chest_tightness" },
+    { pattern: /nausea|nauseous|sick to.*stomach|queasy/gi, symptom: "nausea" },
+    { pattern: /headache|head (hurts|pounding)/gi, symptom: "headache" },
+    { pattern: /can't focus|mind (racing|blank)|thoughts racing/gi, symptom: "racing_thoughts" },
+    { pattern: /tingling|numbness|pins and needles/gi, symptom: "tingling" },
+    { pattern: /tight (muscles|shoulders|neck)|tension/gi, symptom: "muscle_tension" },
+  ];
+
+  const physicalSymptoms: string[] = [];
+  for (const { pattern, symptom } of physicalSymptomPatterns) {
+    if (pattern.test(allText)) {
+      physicalSymptoms.push(symptom);
+    }
+  }
+
   // What helped (from model responses and user acknowledgment)
   const copingStrategies: string[] = [];
   const modelMessages = conversation
     .filter((e) => e.role === "model")
     .map((e) => e.text.toLowerCase());
 
-  if (modelMessages.some((m) => m.includes("breath")))
-    copingStrategies.push("breathing");
-  if (
-    modelMessages.some((m) => m.includes("ground") || m.includes("5-4-3-2-1"))
-  )
+  const allModelText = modelMessages.join(" ");
+
+  if (allModelText.includes("breath")) copingStrategies.push("breathing");
+  if (allModelText.includes("ground") || allModelText.includes("5-4-3-2-1") || allModelText.includes("senses"))
     copingStrategies.push("grounding");
-  if (modelMessages.some((m) => m.includes("muscle") || m.includes("tense")))
+  if (allModelText.includes("muscle") || allModelText.includes("relax") || allModelText.includes("tense"))
     copingStrategies.push("muscle_relaxation");
-  if (modelMessages.some((m) => m.includes("safe") || m.includes("okay")))
+  if (allModelText.includes("safe") || allModelText.includes("okay") || allModelText.includes("you're doing"))
     copingStrategies.push("reassurance");
+  if (allModelText.includes("reframe") || allModelText.includes("perspective") || allModelText.includes("think about it differently"))
+    copingStrategies.push("cognitive_reframing");
+  if (allModelText.includes("present") || allModelText.includes("right now") || allModelText.includes("this moment"))
+    copingStrategies.push("present_moment");
 
   // Extract topics (simple keyword extraction)
   const topics = [...triggers, ...emotions].slice(0, 5);
 
-  return { triggers, emotions, copingStrategies, topics };
+  return { triggers, emotions, physicalSymptoms, copingStrategies, topics, situation };
 }
 
 /**
@@ -394,6 +431,7 @@ function generateEpisodeSummary(
   insights: {
     triggers: string[];
     emotions: string[];
+    physicalSymptoms: string[];
     copingStrategies: string[];
   },
 ): string {
@@ -401,8 +439,9 @@ function generateEpisodeSummary(
     ((episode.duration_ms as number) || 0) / 60000,
   );
   const timeOfDay = episode.time_of_day as string;
+  const sessionType = (episode.ai_interaction as Record<string, unknown>)?.sessionType || "session";
 
-  let summary = `${durationMin} minute ${episode.ai_interaction?.sessionType || "session"} session in the ${timeOfDay}.`;
+  let summary = `${durationMin} minute ${sessionType} session in the ${timeOfDay}.`;
 
   if (insights.triggers.length > 0) {
     summary += ` Discussed: ${insights.triggers.join(", ")}.`;
@@ -410,6 +449,10 @@ function generateEpisodeSummary(
 
   if (insights.emotions.length > 0) {
     summary += ` Felt: ${insights.emotions.join(", ")}.`;
+  }
+
+  if (insights.physicalSymptoms.length > 0) {
+    summary += ` Experienced: ${insights.physicalSymptoms.join(", ")}.`;
   }
 
   if (insights.copingStrategies.length > 0) {

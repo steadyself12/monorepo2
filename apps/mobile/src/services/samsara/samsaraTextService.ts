@@ -36,6 +36,7 @@ class SamsaraTextService {
   private chatHistory: { role: "user" | "model"; content: string }[] = [];
   private responseIndex = 0;
   private idlePromptIndex = 0;
+  private currentEventSource: EventSource | null = null;
 
   /**
    * Get a fallback response when backend is unavailable
@@ -207,10 +208,14 @@ class SamsaraTextService {
   /**
    * Send a message with streaming response
    * Uses react-native-sse for progressive text delivery via XMLHttpRequest
+   * @param userMessage The message to send
+   * @param onChunk Callback for each chunk of text received
+   * @param episodeId Optional episode ID from mobile for unified tracking
    */
   async sendMessageStreaming(
     userMessage: string,
     onChunk: (text: string) => void,
+    episodeId?: string,
   ): Promise<{
     fullResponse: string;
     sessionComplete: boolean;
@@ -218,6 +223,15 @@ class SamsaraTextService {
   }> {
     const { data: authData } = await supabase.auth.getSession();
     const url = `${supabaseUrl}/functions/v1/samsara-chat`;
+
+    // CRITICAL: Validate auth token exists before making request
+    const accessToken = authData.session?.access_token;
+    if (!accessToken) {
+      // Return fallback response if not authenticated
+      const fallback = "I'm having trouble connecting. Please try again in a moment.";
+      onChunk(fallback);
+      return { fullResponse: fallback, sessionComplete: false, episodeId: undefined };
+    }
 
     // Handle session start
     const isSessionStart = userMessage === "[SESSION_START]";
@@ -234,26 +248,68 @@ class SamsaraTextService {
       : this.getGeminiHistory().slice(0, -1);
     const messageToSend = isSessionStart ? "[START]" : userMessage;
 
+    // Timeout to prevent hanging forever (30 seconds)
+    const STREAM_TIMEOUT_MS = 30000;
+
     return new Promise((resolve) => {
       let fullResponse = "";
       let sessionComplete = false;
-      let episodeId: string | undefined;
+      let returnedEpisodeId: string | undefined; // Renamed to avoid shadowing parameter
+      let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+      // Close any existing EventSource connection
+      if (this.currentEventSource) {
+        this.currentEventSource.close();
+        this.currentEventSource = null;
+      }
 
       const es = new EventSource(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${authData.session?.access_token}`,
+          Authorization: `Bearer ${accessToken}`,
           apikey: supabaseAnonKey,
         },
         body: JSON.stringify({
           message: messageToSend,
           history: historyToSend,
           stream: true,
+          ...(episodeId && { episodeId }),
         }),
       });
 
+      // Track the current EventSource for abort functionality
+      this.currentEventSource = es;
+
+      // Set timeout to prevent hanging forever
+      timeoutId = setTimeout(() => {
+        if (__DEV__) console.warn("[SamsaraTextService] Stream timeout - no response received");
+        es.close();
+        this.currentEventSource = null;
+        if (!fullResponse) {
+          const fallback = isSessionStart
+            ? "Hey, I'm Samsara. I'm here with you. What's going on right now?"
+            : this.getFallbackResponse();
+          fullResponse = fallback;
+          onChunk(fallback);
+        }
+        this.chatHistory.push({ role: "model", content: fullResponse });
+        resolve({ fullResponse, sessionComplete: false, episodeId: returnedEpisodeId });
+      }, STREAM_TIMEOUT_MS);
+
       es.addEventListener("message", (event: MessageEvent) => {
+        // Reset timeout on each message (connection is alive)
+        if (timeoutId) {
+          clearTimeout(timeoutId);
+          timeoutId = setTimeout(() => {
+            if (__DEV__) console.warn("[SamsaraTextService] Stream timeout after partial response");
+            es.close();
+            this.currentEventSource = null;
+            this.chatHistory.push({ role: "model", content: fullResponse });
+            resolve({ fullResponse, sessionComplete: false, episodeId: returnedEpisodeId });
+          }, STREAM_TIMEOUT_MS);
+        }
+
         if (event.data) {
           try {
             const parsed = JSON.parse(event.data);
@@ -266,13 +322,16 @@ class SamsaraTextService {
               onChunk(cleanChunk);
             }
             if (parsed.done) {
+              // Clear timeout - we're done
+              if (timeoutId) clearTimeout(timeoutId);
               sessionComplete = parsed.sessionComplete || false;
-              episodeId = parsed.episodeId;
+              returnedEpisodeId = parsed.episodeId;
               if (parsed.sessionId) {
                 this.sessionId = parsed.sessionId;
               }
               // Close connection when done
               es.close();
+              this.currentEventSource = null;
             }
             if (parsed.error) {
               if (__DEV__) {
@@ -291,11 +350,14 @@ class SamsaraTextService {
       es.addEventListener(
         "error",
         (event: ErrorEvent | TimeoutEvent | ExceptionEvent) => {
+          // Clear timeout on error
+          if (timeoutId) clearTimeout(timeoutId);
           if (__DEV__) {
             const message = "message" in event ? event.message : event.type;
             console.error("[SamsaraTextService] SSE error:", message);
           }
           es.close();
+          this.currentEventSource = null;
           // If no response yet, use fallback
           if (!fullResponse) {
             const fallback = isSessionStart
@@ -305,24 +367,39 @@ class SamsaraTextService {
             onChunk(fallback);
           }
           this.chatHistory.push({ role: "model", content: fullResponse });
-          resolve({ fullResponse, sessionComplete: false, episodeId });
+          resolve({ fullResponse, sessionComplete: false, episodeId: returnedEpisodeId });
         },
       );
 
       es.addEventListener("close", (event: CloseEvent) => {
+        // Clear timeout on close
+        if (timeoutId) clearTimeout(timeoutId);
         // Stream completed
+        this.currentEventSource = null;
         if (fullResponse) {
           this.chatHistory.push({ role: "model", content: fullResponse });
         }
-        resolve({ fullResponse, sessionComplete, episodeId });
+        resolve({ fullResponse, sessionComplete, episodeId: returnedEpisodeId });
       });
     });
+  }
+
+  /**
+   * Abort any ongoing streaming request
+   * Call this when component unmounts or user navigates away
+   */
+  abortStreaming(): void {
+    if (this.currentEventSource) {
+      this.currentEventSource.close();
+      this.currentEventSource = null;
+    }
   }
 
   /**
    * Reset the conversation history
    */
   resetConversation() {
+    this.abortStreaming();
     this.chatHistory = [];
     this.sessionId = null;
     this.responseIndex = 0;

@@ -538,10 +538,40 @@ serve(async (req) => {
     const authHeader = req.headers.get("Authorization");
     const userId = getUserIdFromAuth(authHeader);
 
-    const { message, history, sessionId, endSession, stream } =
+    const { message, history, sessionId, endSession, stream, episodeId: providedEpisodeId, voiceTranscriptions } =
       await req.json();
 
     const currentSessionId = sessionId || crypto.randomUUID();
+
+    // Handle voice session end - convert transcriptions to conversation and trigger learning
+    if (voiceTranscriptions && Array.isArray(voiceTranscriptions) && providedEpisodeId) {
+      try {
+        // Add each transcription entry to the episode
+        for (const entry of voiceTranscriptions) {
+          if (entry.role && entry.text) {
+            await addConversationEntry(providedEpisodeId, entry.role, entry.text);
+          }
+        }
+
+        // End the episode and trigger learning
+        if (userId) {
+          await endEpisode(providedEpisodeId, userId, { completed: true });
+        }
+
+        console.log(`[SamsaraChat] Voice session ended, processed ${voiceTranscriptions.length} transcriptions for episode ${providedEpisodeId}`);
+
+        return new Response(
+          JSON.stringify({ success: true, episodeId: providedEpisodeId }),
+          { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } },
+        );
+      } catch (error) {
+        console.error("[SamsaraChat] Failed to process voice session end:", error);
+        return new Response(
+          JSON.stringify({ error: "Failed to process voice session" }),
+          { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } },
+        );
+      }
+    }
 
     // Handle session end
     if (endSession) {
@@ -565,14 +595,16 @@ serve(async (req) => {
     }
 
     const isSessionStart = message === "[START]";
-    let episodeId: string | null = null;
+    let episodeId: string | null = providedEpisodeId || null;
 
-    if (isSessionStart && userId) {
+    // Only create a new episode if one wasn't provided from mobile
+    if (isSessionStart && userId && !episodeId) {
       episodeId = await createEpisode(userId, "chat");
     }
 
     const session = getOrCreateSession(currentSessionId, episodeId, userId);
 
+    // Use provided episodeId or newly created one
     if (episodeId) {
       session.episodeId = episodeId;
       session.userId = userId;

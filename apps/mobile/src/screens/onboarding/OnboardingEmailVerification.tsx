@@ -41,19 +41,19 @@ export const OnboardingEmailVerification: React.FC<
 
   const handleOpenEmail = async () => {
     // Platform-specific email app opening
-    // Industry standard: iOS uses 'message://' for Mail inbox, Android uses intent launcher
+    // Prioritize Gmail (most common), then fallback to native Mail, then Outlook
     try {
       if (Platform.OS === "ios") {
-        // 'message://' opens the Mail app inbox (not compose) on iOS
-        const canOpenMail = await Linking.canOpenURL("message://");
-        if (canOpenMail) {
-          await Linking.openURL("message://");
-          return;
-        }
-        // Try Gmail if Mail app not available
+        // Try Gmail first (most users have it)
         const canOpenGmail = await Linking.canOpenURL("googlegmail://");
         if (canOpenGmail) {
           await Linking.openURL("googlegmail://");
+          return;
+        }
+        // Try native Mail app
+        const canOpenMail = await Linking.canOpenURL("message://");
+        if (canOpenMail) {
+          await Linking.openURL("message://");
           return;
         }
         // Try Outlook
@@ -62,12 +62,24 @@ export const OnboardingEmailVerification: React.FC<
           await Linking.openURL("ms-outlook://");
           return;
         }
+        // Try Yahoo Mail
+        const canOpenYahoo = await Linking.canOpenURL("ymail://");
+        if (canOpenYahoo) {
+          await Linking.openURL("ymail://");
+          return;
+        }
         Alert.alert(
           "Open Email",
           "Please open your email app to verify your account.",
         );
       } else {
-        // Android: Use intent launcher to open email app category
+        // Android: Try Gmail first, then use intent launcher
+        const canOpenGmail = await Linking.canOpenURL("googlegmail://");
+        if (canOpenGmail) {
+          await Linking.openURL("googlegmail://");
+          return;
+        }
+        // Try intent launcher for email category
         try {
           const IntentLauncher = require("expo-intent-launcher");
           await IntentLauncher.startActivityAsync(
@@ -77,12 +89,6 @@ export const OnboardingEmailVerification: React.FC<
             },
           );
         } catch {
-          // Fallback: Try common email apps
-          const canOpenGmail = await Linking.canOpenURL("googlegmail://");
-          if (canOpenGmail) {
-            await Linking.openURL("googlegmail://");
-            return;
-          }
           Alert.alert(
             "Open Email",
             "Please open your email app to verify your account.",

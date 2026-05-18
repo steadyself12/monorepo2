@@ -28,6 +28,7 @@ import {
   validateSignInForm,
   validateEmail,
 } from "./validators";
+import { clearUserProfileCache } from "../hooks/useUser";
 
 const logger = createLogger("AuthService");
 
@@ -98,12 +99,11 @@ class AuthService {
           isLoading: false,
         });
 
-        // Identify user in Amplitude for analytics
+        // Identify user in Amplitude for analytics (no PII - only anonymized data)
         if (session?.user) {
           identifyUser(session.user.id, {
-            email: session.user.email,
             createdAt: session.user.created_at,
-            displayName: session.user.user_metadata?.display_name,
+            // Note: email and displayName intentionally excluded for privacy
           });
         }
         break;
@@ -262,6 +262,7 @@ class AuthService {
       });
 
       track("Auth_SignUp_Completed", { method: "email", requires_verification: requiresEmailVerification });
+      track("account_created");
       return {
         success: true,
         requiresEmailVerification,
@@ -490,6 +491,9 @@ class AuthService {
    * Sign out
    */
   async signOut(): Promise<void> {
+    // Clear cached user data to prevent stale data on next login
+    clearUserProfileCache();
+
     try {
       await supabase.auth.signOut();
       // State will be updated by onAuthStateChange

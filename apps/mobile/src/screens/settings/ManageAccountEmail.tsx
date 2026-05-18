@@ -37,6 +37,8 @@ export interface ManageAccountEmailProps {
   onDeleteAccount?: () => void;
   /** Whether password change request is in progress */
   isChangingPassword?: boolean;
+  /** Whether user signed in with OAuth (Google/Apple) - hides password option */
+  isOAuthUser?: boolean;
 }
 
 // ============================================
@@ -79,13 +81,9 @@ const InfoRow: React.FC<InfoRowProps> = ({
           style={{ marginRight: 12 }}
         />
       ) : showChevron ? (
-        <IconButton
-          icon={<ChevronRightIcon size={24} color={colors.text.primary} />}
-          variant="ghost"
-          size="medium"
-          onPress={onPress}
-          accessibilityLabel={`Edit ${label}`}
-        />
+        <Box style={{ padding: 12 }}>
+          <ChevronRightIcon size={24} color={colors.text.primary} />
+        </Box>
       ) : null}
     </Row>
   );
@@ -116,11 +114,17 @@ export const ManageAccountEmail: React.FC<ManageAccountEmailProps> = ({
   onChangePassword,
   onDeleteAccount,
   isChangingPassword = false,
+  isOAuthUser = false,
 }) => {
   return (
     <Screen>
       {/* Header */}
-      <Row align="center" justify="space-between" px="default" py="xxs">
+      <Row
+        align="center"
+        justify="space-between"
+        px="default"
+        py="xxs"
+      >
         <IconButton
           icon={<ArrowLeftIcon />}
           variant="ghost"
@@ -150,13 +154,15 @@ export const ManageAccountEmail: React.FC<ManageAccountEmailProps> = ({
             {/* Email - Display only */}
             <InfoRow label="Email" value={email} />
 
-            {/* Change Password */}
-            <InfoRow
-              label="Change password"
-              onPress={onChangePassword}
-              showChevron
-              isLoading={isChangingPassword}
-            />
+            {/* Change Password - Only show for email sign-in users */}
+            {!isOAuthUser && (
+              <InfoRow
+                label="Change password"
+                onPress={onChangePassword}
+                showChevron
+                isLoading={isChangingPassword}
+              />
+            )}
           </Flex>
         </Box>
       </ScrollView>

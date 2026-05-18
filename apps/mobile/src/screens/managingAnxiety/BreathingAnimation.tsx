@@ -57,9 +57,8 @@ const DEFAULT_DURATIONS: PhaseDurations = {
   hold2: DEFAULT_PHASE_DURATION,
 };
 
-// Logo sizes
-const LOGO_MIN_SIZE = 140;
-const LOGO_MAX_SIZE = 220;
+// Logo circle size (fixed, we animate with scale transform)
+const LOGO_CIRCLE_SIZE = 180;
 
 // Box dimensions
 const BOX_SIZE = 320;
@@ -95,21 +94,19 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
   const boxOpacity = useRef(new Animated.Value(0)).current;
   const logoScale = useRef(new Animated.Value(0)).current; // 0 = min, 1 = max
   const textOpacity = useRef(new Animated.Value(0)).current;
-  const progressAnim = useRef(new Animated.Value(0)).current; // 0 to 4 (one full cycle)
+  const progressAnim = useRef(new Animated.Value(0)).current; // 0 to 4 per cycle (resets each cycle)
   const strokeWidthAnim = useRef(new Animated.Value(0)).current; // 0 = min, 1 = max
+  const cycleAnim = useRef(new Animated.Value(1)).current; // Current cycle number for text display
 
   // State refs for phase tracking
   const currentPhaseRef = useRef<BreathingPhase>("settled");
   const currentCycleRef = useRef(1);
 
-  // Animated state for UI
-  const phaseText = useRef(new Animated.Value(0)).current; // Used for text changes
-
   // Calculate perimeter for stroke dash
   const perimeter =
     (BOX_SIZE - BORDER_RADIUS * 2) * 4 + 2 * Math.PI * BORDER_RADIUS;
 
-  // Interpolate progress to stroke dash offset
+  // Interpolate progress to stroke dash offset (0-4 range, resets each cycle)
   const strokeDashoffset = progressAnim.interpolate({
     inputRange: [0, 1, 2, 3, 4],
     outputRange: [
@@ -119,6 +116,7 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
       perimeter * 0.25,
       0,
     ],
+    extrapolate: "clamp",
   });
 
   // Interpolate stroke width (starts small, grows to full)
@@ -127,16 +125,10 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
     outputRange: [STROKE_MIN_WIDTH, STROKE_MAX_WIDTH],
   });
 
-  // Interpolate logo size
-  const logoSize = logoScale.interpolate({
+  // Interpolate logo circle scale (0.78 to 1.22 gives ~140px to ~220px from 180px base)
+  const logoCircleScale = logoScale.interpolate({
     inputRange: [0, 1],
-    outputRange: [LOGO_MIN_SIZE, LOGO_MAX_SIZE],
-  });
-
-  // Interpolate logo icon scale (grows/shrinks with circle)
-  const logoIconScale = logoScale.interpolate({
-    inputRange: [0, 1],
-    outputRange: [1.8, 2.5],
+    outputRange: [0.78, 1.22],
   });
 
   // Run the complete breathing sequence
@@ -194,7 +186,7 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
         Animated.timing(logoScale, {
           toValue: 0,
           duration: 100,
-          useNativeDriver: false,
+          useNativeDriver: true,
         }),
       ]).start();
 
@@ -224,13 +216,17 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
         if (!isMounted) return;
         currentCycleRef.current = cycle;
 
+        // Reset progress at start of each cycle and update cycle number
+        progressAnim.setValue(0);
+        cycleAnim.setValue(cycle);
+
         // INHALE - progress 0 to 1, logo grows, stroke widens
         currentPhaseRef.current = "inhale";
         scheduleHapticAtCorner("inhale", phaseDurations.inhale);
 
         Animated.parallel([
           Animated.timing(progressAnim, {
-            toValue: (cycle - 1) * 4 + 1,
+            toValue: 1,
             duration: phaseDurations.inhale,
             useNativeDriver: false,
             easing: Easing.linear,
@@ -238,15 +234,15 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
           Animated.timing(logoScale, {
             toValue: 1,
             duration: phaseDurations.inhale,
-            useNativeDriver: false,
-            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+            easing: Easing.linear,
           }),
-          // Stroke grows during inhale
+          // Stroke grows during inhale - use linear to match progress
           Animated.timing(strokeWidthAnim, {
             toValue: 1,
             duration: phaseDurations.inhale,
             useNativeDriver: false,
-            easing: Easing.out(Easing.ease),
+            easing: Easing.linear,
           }),
         ]).start();
 
@@ -260,7 +256,7 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
         scheduleHapticAtCorner("hold1", phaseDurations.hold1);
 
         Animated.timing(progressAnim, {
-          toValue: (cycle - 1) * 4 + 2,
+          toValue: 2,
           duration: phaseDurations.hold1,
           useNativeDriver: false,
           easing: Easing.linear,
@@ -277,7 +273,7 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
 
         Animated.parallel([
           Animated.timing(progressAnim, {
-            toValue: (cycle - 1) * 4 + 3,
+            toValue: 3,
             duration: phaseDurations.exhale,
             useNativeDriver: false,
             easing: Easing.linear,
@@ -285,15 +281,15 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
           Animated.timing(logoScale, {
             toValue: 0,
             duration: phaseDurations.exhale,
-            useNativeDriver: false,
-            easing: Easing.inOut(Easing.ease),
+            useNativeDriver: true,
+            easing: Easing.linear,
           }),
-          // Stroke shrinks during exhale
+          // Stroke shrinks during exhale - use linear to match progress
           Animated.timing(strokeWidthAnim, {
             toValue: 0,
             duration: phaseDurations.exhale,
             useNativeDriver: false,
-            easing: Easing.in(Easing.ease),
+            easing: Easing.linear,
           }),
         ]).start();
 
@@ -307,7 +303,7 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
         scheduleHapticAtCorner("hold2", phaseDurations.hold2);
 
         Animated.timing(progressAnim, {
-          toValue: (cycle - 1) * 4 + 4,
+          toValue: 4,
           duration: phaseDurations.hold2,
           useNativeDriver: false,
           easing: Easing.linear,
@@ -419,26 +415,23 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
               />
             </Svg>
 
-            {/* Logo in center */}
+            {/* Logo in center - use scale transform for smooth Android animation */}
             <Animated.View
               style={[
                 styles.logoCircle,
                 {
-                  width: logoSize,
-                  height: logoSize,
-                  borderRadius: Animated.divide(logoSize, 2),
+                  transform: [{ scale: logoCircleScale }],
                 },
               ]}
             >
-              <Animated.View style={{ transform: [{ scale: logoIconScale }] }}>
-                <Logo size="md" />
-              </Animated.View>
+              <Logo size="md" />
             </Animated.View>
           </View>
 
           {/* Phase Text with calming fade transitions */}
           <PhaseText
             progressAnim={progressAnim}
+            cycleAnim={cycleAnim}
             cycles={cycles}
             phaseDurations={phaseDurations}
           />
@@ -452,16 +445,18 @@ export const BreathingAnimation: React.FC<BreathingAnimationProps> = ({
 
 // ============================================
 // PHASE TEXT COMPONENT
-// Calming fade transitions matching "get settled"
+// Quick fade transitions synchronized with animation
 // ============================================
 interface PhaseTextProps {
   progressAnim: Animated.Value;
+  cycleAnim: Animated.Value;
   cycles: number;
   phaseDurations: PhaseDurations;
 }
 
 const PhaseText: React.FC<PhaseTextProps> = ({
   progressAnim,
+  cycleAnim,
   cycles,
   phaseDurations,
 }) => {
@@ -471,58 +466,59 @@ const PhaseText: React.FC<PhaseTextProps> = ({
     Math.round(phaseDurations.inhale / 1000),
   );
   const fadeAnim = useRef(new Animated.Value(1)).current;
-  const isTransitioningRef = useRef(false);
+  const lastPhaseRef = useRef<BreathingPhase>("inhale");
+
+  // Listen to cycle changes
+  useEffect(() => {
+    const listener = cycleAnim.addListener(({ value }) => {
+      setCycle(Math.min(Math.round(value), cycles));
+    });
+    return () => cycleAnim.removeListener(listener);
+  }, [cycleAnim, cycles]);
 
   useEffect(() => {
     const listener = progressAnim.addListener(({ value }) => {
-      const cycleProgress = value % 4;
-      const currentCycle = Math.floor(value / 4) + 1;
-
+      // Progress is now 0-4 per cycle (resets each cycle)
       let newPhase: BreathingPhase;
       let phaseDuration: number;
       let phaseProgress: number;
 
-      if (cycleProgress < 1) {
+      if (value < 1) {
         newPhase = "inhale";
         phaseDuration = phaseDurations.inhale;
-        phaseProgress = cycleProgress;
-      } else if (cycleProgress < 2) {
+        phaseProgress = value;
+      } else if (value < 2) {
         newPhase = "hold1";
         phaseDuration = phaseDurations.hold1;
-        phaseProgress = cycleProgress - 1;
-      } else if (cycleProgress < 3) {
+        phaseProgress = value - 1;
+      } else if (value < 3) {
         newPhase = "exhale";
         phaseDuration = phaseDurations.exhale;
-        phaseProgress = cycleProgress - 2;
+        phaseProgress = value - 2;
       } else {
         newPhase = "hold2";
         phaseDuration = phaseDurations.hold2;
-        phaseProgress = cycleProgress - 3;
+        phaseProgress = value - 3;
       }
 
-      if (newPhase !== phase && !isTransitioningRef.current) {
-        isTransitioningRef.current = true;
+      // Update phase with quick crossfade if changed
+      if (newPhase !== lastPhaseRef.current) {
+        lastPhaseRef.current = newPhase;
 
-        // Calming fade transition - full fade out, then fade in (like "get settled")
+        // Quick fade out, update, fade in (150ms total - keeps text in sync)
         Animated.timing(fadeAnim, {
           toValue: 0,
-          duration: 400,
+          duration: 75,
           useNativeDriver: true,
           easing: Easing.out(Easing.ease),
         }).start(() => {
-          // Update text at full fade
           setPhase(newPhase);
-          setCycle(Math.min(currentCycle, cycles));
-
-          // Smooth fade back in
           Animated.timing(fadeAnim, {
             toValue: 1,
-            duration: 500,
+            duration: 75,
             useNativeDriver: true,
-            easing: Easing.out(Easing.ease),
-          }).start(() => {
-            isTransitioningRef.current = false;
-          });
+            easing: Easing.in(Easing.ease),
+          }).start();
         });
       }
 
@@ -534,7 +530,7 @@ const PhaseText: React.FC<PhaseTextProps> = ({
     });
 
     return () => progressAnim.removeListener(listener);
-  }, [progressAnim, phase, phaseDurations, cycles, fadeAnim]);
+  }, [progressAnim, phaseDurations, fadeAnim]);
 
   const renderPhaseLabel = () => {
     switch (phase) {
@@ -623,6 +619,9 @@ const styles = StyleSheet.create({
   },
   logoCircle: {
     position: "absolute",
+    width: LOGO_CIRCLE_SIZE,
+    height: LOGO_CIRCLE_SIZE,
+    borderRadius: LOGO_CIRCLE_SIZE / 2,
     backgroundColor: colors.neutralDark[200],
     alignItems: "center",
     justifyContent: "center",

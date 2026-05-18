@@ -9,6 +9,9 @@ import { Audio } from "expo-av";
 import * as FileSystem from "expo-file-system/legacy";
 import { supabase } from "../../../lib/supabase";
 import { SessionStatus, TranscriptionEntry } from "./types";
+// Android: Use expo-audio-stream for proper PCM recording
+import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
+import type { AudioDataEvent } from "@mykin-ai/expo-audio-stream";
 
 type StatusCallback = (status: SessionStatus) => void;
 type TranscriptionCallback = (entries: TranscriptionEntry[]) => void;
@@ -52,6 +55,15 @@ class SamsaraRealtimeService {
   private currentTempFile: string | null = null;
   private sessionReady = false;
 
+  // STREAMING PLAYBACK: Play audio chunks as they arrive for faster response
+  // DISABLED on Android: Resampling (24kHz → 48kHz) causes memory pressure crashes
+  // on low-RAM devices. The Uint8Array allocation per chunk is too heavy.
+  // TODO: Implement chunked resampling or use native resampling
+  private isStreamingPlayback = false;
+  private currentResponseId: string | null = null;
+  private streamingChunkCount = 0;
+  private useStreamingPlayback = Platform.OS === "ios"; // Only iOS - Android uses buffered
+
   // Session timing
   private sessionStartTime: number = 0;
   private sessionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,13 +106,24 @@ class SamsaraRealtimeService {
     "bye for now",
   ];
 
-  // Audio recording
+  // Audio recording (iOS - expo-av)
   private recording: Audio.Recording | null = null;
   private isRecording = false;
   private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
   private lastFileSize = 0;
   private actualSampleRate = 24000; // Will be read from WAV header
   private wavDataStart = 44; // Will be detected from WAV
+
+  // Audio recording (Android - expo-audio-stream for proper PCM)
+  private androidRecordingSubscription: { remove: () => void } | null = null;
+
+  // ANDROID MEMORY FIX: WebSocket keepalive to prevent timeout disconnections
+  private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
+
+  // ANDROID MEMORY FIX: Memory pressure monitoring
+  private memoryCheckInterval: ReturnType<typeof setInterval> | null = null;
+  private static readonly MEMORY_CHECK_INTERVAL_MS = 15000; // Check every 15 seconds
+  private static readonly ANDROID_MEMORY_FLUSH_THRESHOLD_MS = 2 * 60 * 1000; // 2 minutes (earlier flush)
 
   // Callbacks
   private onStatusChange: StatusCallback | null = null;
@@ -136,7 +159,7 @@ class SamsaraRealtimeService {
       // Add Android-specific settings only on Android
       if (Platform.OS === "android") {
         audioConfig.shouldDuckAndroid = true;
-        audioConfig.playThroughEarpieceAndroid = false;
+        audioConfig.playThroughEarpieceAndroid = true; // Use earpiece (reduces echo, allows normal interrupt detection)
       }
 
       await Audio.setAudioModeAsync(audioConfig);
@@ -309,13 +332,31 @@ class SamsaraRealtimeService {
 
         case "response.audio.delta":
           if (msg.delta) {
-            this.audioChunks.push(msg.delta);
+            if (this.useStreamingPlayback) {
+              // STREAMING MODE: Play chunks immediately as they arrive
+              this.streamAudioChunk(msg.delta, false);
+            } else {
+              // BUFFERED MODE: Accumulate chunks, play when done
+              const maxChunks = Platform.OS === "android" ? 600 : 800;
+              if (this.audioChunks.length < maxChunks) {
+                this.audioChunks.push(msg.delta);
+              }
+            }
+            // Release reference immediately
+            msg.delta = undefined as unknown as string;
           }
           break;
 
         case "response.audio.done":
-          if (__DEV__) console.log("[RealtimeVoice] Playing AI response...");
-          this.playAudioResponse();
+          if (this.useStreamingPlayback) {
+            // STREAMING MODE: Just mark as done, audio already playing
+            if (__DEV__) console.log("[RealtimeVoice] AI response streaming complete");
+            this.finalizeStreamingPlayback();
+          } else {
+            // BUFFERED MODE: Play accumulated audio
+            if (__DEV__) console.log("[RealtimeVoice] Playing AI response...");
+            this.playAudioResponse();
+          }
           break;
 
         case "response.done":
@@ -327,6 +368,10 @@ class SamsaraRealtimeService {
 
         case "response.created":
           this.onSpeakingChange?.(true);
+          // STREAMING MODE: Initialize for new response
+          if (this.useStreamingPlayback) {
+            this.startStreamingPlayback(msg.response_id || `resp_${Date.now()}`);
+          }
           break;
 
         case "conversation.item.input_audio_transcription.completed":
@@ -368,7 +413,7 @@ class SamsaraRealtimeService {
       type: "session.update",
       session: {
         modalities: ["text", "audio"],
-        voice: "ash", // Deep male voice
+        voice: "shimmer", // Soft, calming female voice (matches backend)
         instructions: `You are Samsara, a live voice companion guiding a 5-minute anxiety protocol.
 
 CRITICAL RULES:
@@ -569,6 +614,79 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
         this.promptSessionEnd();
       }
     }, SESSION_DURATION_MS);
+
+    // ANDROID MEMORY FIX: Start keepalive and memory monitoring
+    this.startKeepalive();
+    if (Platform.OS === "android") {
+      this.startAndroidMemoryMonitor();
+    }
+  }
+
+  /**
+   * WebSocket keepalive - NOT NEEDED for OpenAI Realtime API
+   * The continuous audio streaming keeps the connection alive.
+   * DO NOT send input_audio_buffer.commit as keepalive - it interrupts AI speech!
+   */
+  private startKeepalive() {
+    // Clear any existing interval
+    if (this.keepaliveInterval) {
+      clearInterval(this.keepaliveInterval);
+      this.keepaliveInterval = null;
+    }
+    // No keepalive needed - audio streaming keeps connection alive
+  }
+
+  /**
+   * ANDROID MEMORY FIX: Monitor session duration and proactively flush memory
+   * This prevents crashes on low-RAM devices by clearing buffers at regular intervals
+   */
+  private startAndroidMemoryMonitor() {
+    if (this.memoryCheckInterval) {
+      clearInterval(this.memoryCheckInterval);
+    }
+
+    this.memoryCheckInterval = setInterval(() => {
+      const elapsed = Date.now() - this.sessionStartTime;
+
+      // At 3+ minutes, proactively flush any accumulated data
+      if (elapsed > SamsaraRealtimeService.ANDROID_MEMORY_FLUSH_THRESHOLD_MS) {
+        if (__DEV__) {
+          console.log(
+            `[RealtimeVoice] Android memory pressure check at ${Math.round(elapsed / 1000)}s`
+          );
+        }
+
+        // Flush audio queue if not actively playing (buffered mode only)
+        if (!this.isPlayingAudio && !this.isStreamingPlayback && this.audioChunks.length > 0) {
+          if (__DEV__) {
+            console.log(
+              `[RealtimeVoice] Flushing ${this.audioChunks.length} stale audio chunks`
+            );
+          }
+          this.flushAudioQueue();
+        }
+
+        // Clear partial assistant text accumulation
+        if (this.currentAssistantText.length > 500) {
+          this.currentAssistantText = this.currentAssistantText.slice(-200);
+        }
+
+        // Trim transcriptions aggressively on Android (20 entries max during session)
+        if (this.transcriptions.length > 20) {
+          this.transcriptions = this.transcriptions.slice(-20);
+        }
+
+        // Force garbage collection hint by clearing any null references
+        // This is a hint to the JS engine, not guaranteed
+        if (typeof global.gc === "function") {
+          try {
+            global.gc();
+          } catch {
+            // gc not available in production
+          }
+        }
+      }
+    }, SamsaraRealtimeService.MEMORY_CHECK_INTERVAL_MS);
   }
 
   /**
@@ -672,8 +790,87 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
   /**
    * Start recording audio from microphone
    * Recording runs continuously and streams to OpenAI for interrupt detection
+   * iOS: Uses expo-av with LinearPCM
+   * Android: Uses expo-audio-stream for proper PCM support
    */
   private async startAudioRecording() {
+    if (Platform.OS === "android") {
+      await this.startAndroidRecording();
+    } else {
+      await this.startIOSRecording();
+    }
+  }
+
+  /**
+   * Android recording using expo-audio-stream for proper PCM
+   */
+  private async startAndroidRecording() {
+    if (this.isRecording) {
+      if (__DEV__) console.log("[RealtimeVoice] Recording already active");
+      return;
+    }
+
+    // Clean up any previous recording first
+    if (this.androidRecordingSubscription) {
+      this.androidRecordingSubscription.remove();
+      this.androidRecordingSubscription = null;
+    }
+    try {
+      await ExpoPlayAudioStream.stopRecording();
+    } catch {
+      // Ignore - might not be recording
+    }
+
+    try {
+      // Request microphone permission
+      const { granted } = await Audio.requestPermissionsAsync();
+      if (!granted) {
+        throw new Error("Microphone permission denied");
+      }
+
+      if (__DEV__) console.log("[RealtimeVoice] Starting Android PCM recording...");
+
+      // Start recording with expo-audio-stream (proper PCM on Android)
+      // Strategy to prevent crashes on low-end devices:
+      // 1. Use 16kHz (3x less data than 48kHz)
+      // 2. Use 250ms interval (fewer callbacks = less memory pressure)
+      // 3. Use earpiece (reduces echo so we don't need to throttle)
+      // 4. Send all audio to OpenAI for proper VAD/interrupt detection
+      const { subscription } = await ExpoPlayAudioStream.startRecording({
+        sampleRate: 16000,
+        channels: 1,
+        encoding: "pcm_16bit",
+        interval: 250, // 250ms = 4 chunks/sec (vs 10 at 100ms) - reduces memory pressure
+        onAudioStream: async (event: AudioDataEvent) => {
+          // Early exit if disconnected
+          if (!this.isConnected) return;
+
+          // Send all audio to OpenAI - earpiece mode reduces echo
+          // so we don't need throttling, and VAD can detect interrupts properly
+          const audioData = event.data;
+          if (typeof audioData === "string" && audioData.length > 0) {
+            this.sendEvent({
+              type: "input_audio_buffer.append",
+              audio: audioData,
+            });
+          }
+        },
+      });
+
+      this.androidRecordingSubscription = subscription || null;
+      this.isRecording = true;
+
+      if (__DEV__) console.log("[RealtimeVoice] Android PCM recording started");
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Android recording error:", error);
+      this.isRecording = false;
+    }
+  }
+
+  /**
+   * iOS recording using expo-av (unchanged - works perfectly with LinearPCM)
+   */
+  private async startIOSRecording() {
     // If already recording, don't restart
     if (this.isRecording && this.recording) {
       if (__DEV__) console.log("[RealtimeVoice] Recording already active");
@@ -698,19 +895,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
     this.isRecording = false;
 
     try {
-      // Ensure recording mode is enabled with platform-specific settings
-      const audioConfig: Parameters<typeof Audio.setAudioModeAsync>[0] = {
+      // Ensure recording mode is enabled
+      await Audio.setAudioModeAsync({
         allowsRecordingIOS: true,
         playsInSilentModeIOS: true,
         staysActiveInBackground: false,
-      };
-
-      if (Platform.OS === "android") {
-        audioConfig.shouldDuckAndroid = true;
-        audioConfig.playThroughEarpieceAndroid = false;
-      }
-
-      await Audio.setAudioModeAsync(audioConfig);
+      });
 
       const recordingOptions: Audio.RecordingOptions = {
         android: {
@@ -773,9 +963,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
   }
 
   /**
-   * Stream recorded audio to OpenAI
+   * Stream recorded audio to OpenAI (iOS only - Android streams via callback)
    */
   private async streamAudioToOpenAI() {
+    // Android uses expo-audio-stream callback, not this method
+    if (Platform.OS === "android") return;
+
     if (!this.recording || !this.isConnected || !this.ws) return;
 
     try {
@@ -851,15 +1044,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
             );
           }
 
-          // ECHO GATE: During AI playback, only stream loud audio (real user speech)
-          // Echo from earpiece is quiet (~500-1500 RMS), real speech is loud (~2000-8000+ RMS)
-          if (this.isPlayingAudio) {
+          // ECHO GATE: iOS only - Android trusts server VAD
+          if (this.isPlayingAudio && Platform.OS === "ios") {
             const rms = this.calculateRMS(audioData);
-            // Only stream if audio is loud enough to be real speech interrupting
-            // Threshold of 2500 filters out earpiece echo while allowing real voice
             if (rms < 2500) {
-              this.lastFileSize = fileSize; // Still update position
-              return; // Skip sending quiet audio (likely echo)
+              this.lastFileSize = fileSize;
+              return;
             }
             if (__DEV__)
               console.log(
@@ -926,30 +1116,63 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
    * Play AI audio response using expo-av
    * Recording stays active for interrupt detection
    * Audio plays through earpiece on iOS - use headphones for louder volume
+   *
+   * ANDROID MEMORY OPTIMIZATION:
+   * - Process chunks in place to avoid multiple large string copies
+   * - Clear references immediately after use
+   * - Force array deallocation hints
    */
   private async playAudioResponse() {
     // Don't play if disconnected or no audio chunks
     if (!this.isConnected || this.audioChunks.length === 0) {
-      this.audioChunks = [];
+      this.flushAudioQueue();
       this.onSpeakingChange?.(false);
       return;
+    }
+
+    // CRITICAL: Clean up previous sound before creating new one (prevents memory leak)
+    if (this.currentSound) {
+      try {
+        await this.currentSound.stopAsync();
+        await this.currentSound.unloadAsync();
+      } catch {
+        // Ignore cleanup errors
+      }
+      this.currentSound = null;
+    }
+    if (this.currentTempFile) {
+      try {
+        await FileSystem.deleteAsync(this.currentTempFile, { idempotent: true });
+      } catch {
+        // Ignore
+      }
+      this.currentTempFile = null;
     }
 
     this.isPlayingAudio = true;
 
     try {
-      // Combine all audio chunks
-      const combinedAudio = this.audioChunks.join("");
-      this.audioChunks = [];
+      // MEMORY FIX: Take ownership of chunks and immediately clear the class array
+      // This prevents accumulation if new chunks arrive during processing
+      const chunks = this.audioChunks;
+      this.flushAudioQueue(); // Clear immediately
+
+      // Join chunks - this is unavoidable but we minimize copies
+      let combinedAudio = chunks.join("");
+      // Help GC by clearing the source array
+      chunks.length = 0;
 
       // Create WAV file with proper header
       const wavBase64 = this.createWavFile(combinedAudio);
+      // MEMORY FIX: Explicitly release combinedAudio
+      combinedAudio = "";
 
       // Write to temp file
       const tempFile = `${FileSystem.cacheDirectory}samsara_${Date.now()}.wav`;
       await FileSystem.writeAsStringAsync(tempFile, wavBase64, {
         encoding: FileSystem.EncodingType.Base64,
       });
+      // wavBase64 goes out of scope here - eligible for GC
 
       // DON'T change audio mode - recording stays active for interrupts
       // Audio will play through earpiece (use headphones for volume)
@@ -987,6 +1210,186 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       this.isPlayingAudio = false;
       this.onSpeakingChange?.(false);
     }
+  }
+
+  /**
+   * ANDROID MEMORY FIX: Flush audio queue completely
+   * Forces deallocation hints for garbage collector
+   */
+  private flushAudioQueue() {
+    this.audioChunks = [];
+    // Force deallocation hint - helps V8/Hermes GC
+    this.audioChunks.length = 0;
+  }
+
+  // ============================================
+  // STREAMING PLAYBACK - Play audio as it arrives
+  // ============================================
+
+  /**
+   * Start streaming playback for a new response
+   * Uses expo-audio-stream's playSound with turnId for seamless queueing
+   */
+  private async startStreamingPlayback(responseId: string) {
+    // Clean up any previous streaming session
+    if (this.currentResponseId) {
+      try {
+        await ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentResponseId);
+      } catch {
+        // Ignore
+      }
+    }
+
+    this.currentResponseId = responseId;
+    this.isStreamingPlayback = true;
+    this.isPlayingAudio = true;
+    this.streamingChunkCount = 0;
+
+    // Configure sound player for streaming at 48kHz (we upsample from 24kHz)
+    try {
+      await ExpoPlayAudioStream.setSoundConfig({
+        sampleRate: 48000, // We upsample 24kHz → 48kHz
+        playbackMode: "voiceProcessing", // Optimized for voice
+      });
+    } catch {
+      // Ignore config errors - will use defaults
+    }
+
+    if (__DEV__) console.log(`[RealtimeVoice] Started streaming: ${responseId}`);
+  }
+
+  /**
+   * Stream an audio chunk immediately
+   * Resamples 24kHz → 48kHz since expo-audio-stream doesn't support 24kHz
+   * Chunks are queued by turnId for seamless playback
+   */
+  private async streamAudioChunk(base64Audio: string, _isFinal: boolean) {
+    if (!this.isStreamingPlayback || !this.currentResponseId) {
+      // Fall back to buffered mode
+      this.audioChunks.push(base64Audio);
+      return;
+    }
+
+    try {
+      // Resample 24kHz → 48kHz for expo-audio-stream compatibility
+      const resampled48k = this.upsample24kTo48k(base64Audio);
+
+      // Use playSound which queues audio by turnId
+      // This handles seamless transitions between chunks
+      await ExpoPlayAudioStream.playSound(
+        resampled48k,
+        this.currentResponseId,
+        "pcm_s16le" // 16-bit signed little-endian PCM
+      );
+      this.streamingChunkCount++;
+
+      // Log first chunk for debugging latency
+      if (this.streamingChunkCount === 1 && __DEV__) {
+        console.log("[RealtimeVoice] First audio chunk playing (streaming)");
+      }
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Stream chunk error:", error);
+      // Fall back to buffered mode on error
+      this.useStreamingPlayback = false;
+      this.audioChunks.push(base64Audio);
+    }
+  }
+
+  /**
+   * Upsample 24kHz PCM16 to 48kHz using linear interpolation
+   * This is fast and produces smooth audio without artifacts
+   */
+  private upsample24kTo48k(base64Audio: string): string {
+    // Decode base64 to binary string
+    const binaryStr = global.atob(base64Audio);
+    const srcSamples = binaryStr.length / 2;
+
+    // Output will be exactly 2x the samples (24k → 48k)
+    const dstSamples = srcSamples * 2;
+    const output = new Uint8Array(dstSamples * 2);
+
+    let prevSample = 0;
+
+    for (let i = 0; i < srcSamples; i++) {
+      // Read source sample (little-endian 16-bit signed)
+      let sample = binaryStr.charCodeAt(i * 2) | (binaryStr.charCodeAt(i * 2 + 1) << 8);
+      if (sample >= 0x8000) sample -= 0x10000; // Convert to signed
+
+      // Linear interpolation: insert interpolated sample between prev and current
+      const interpSample = Math.round((prevSample + sample) / 2);
+
+      // Write interpolated sample (at position i*2)
+      const interpUnsigned = interpSample < 0 ? interpSample + 0x10000 : interpSample;
+      output[i * 4] = interpUnsigned & 0xff;
+      output[i * 4 + 1] = (interpUnsigned >> 8) & 0xff;
+
+      // Write original sample (at position i*2 + 1)
+      const sampleUnsigned = sample < 0 ? sample + 0x10000 : sample;
+      output[i * 4 + 2] = sampleUnsigned & 0xff;
+      output[i * 4 + 3] = (sampleUnsigned >> 8) & 0xff;
+
+      prevSample = sample;
+    }
+
+    // Convert back to base64
+    let outputStr = "";
+    for (let i = 0; i < output.length; i++) {
+      outputStr += String.fromCharCode(output[i]);
+    }
+
+    return global.btoa(outputStr);
+  }
+
+  /**
+   * Finalize streaming playback when response is complete
+   */
+  private async finalizeStreamingPlayback() {
+    if (__DEV__) {
+      console.log(
+        `[RealtimeVoice] Streaming complete: ${this.streamingChunkCount} chunks`
+      );
+    }
+
+    // Subscribe to know when playback finishes
+    const subscription = ExpoPlayAudioStream.subscribeToSoundChunkPlayed(
+      async (event) => {
+        if (event.isFinal) {
+          if (__DEV__) console.log("[RealtimeVoice] AI audio finished (streaming)");
+          this.isPlayingAudio = false;
+          this.isStreamingPlayback = false;
+          this.onSpeakingChange?.(false);
+          subscription.remove();
+        }
+      }
+    );
+
+    // Safety timeout - if no final event in 30s, clean up anyway
+    setTimeout(() => {
+      if (this.isStreamingPlayback && this.currentResponseId) {
+        this.isPlayingAudio = false;
+        this.isStreamingPlayback = false;
+        this.onSpeakingChange?.(false);
+        subscription.remove();
+      }
+    }, 30000);
+  }
+
+  /**
+   * Stop streaming playback (used on interrupt)
+   */
+  private async stopStreamingPlayback() {
+    if (!this.currentResponseId) return;
+
+    try {
+      await ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentResponseId);
+      await ExpoPlayAudioStream.stopSound();
+    } catch {
+      // Ignore
+    }
+
+    this.isStreamingPlayback = false;
+    this.currentResponseId = null;
+    this.streamingChunkCount = 0;
   }
 
   /**
@@ -1070,6 +1473,7 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
 
   /**
    * Interrupt AI when user starts speaking
+   * ANDROID MEMORY FIX: Complete cleanup of all audio resources
    */
   private async interruptAI() {
     if (__DEV__)
@@ -1077,7 +1481,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
         "[RealtimeVoice] User interrupt detected - stopping AI playback",
       );
 
-    // Stop current audio playback immediately
+    // 1. Stop streaming playback if active
+    if (this.isStreamingPlayback) {
+      await this.stopStreamingPlayback();
+    }
+
+    // 2. Stop expo-av playback (buffered mode)
     if (this.currentSound) {
       try {
         await this.currentSound.stopAsync();
@@ -1088,7 +1497,7 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       this.currentSound = null;
     }
 
-    // Clean up temp file
+    // 3. Clean up temp file
     if (this.currentTempFile) {
       try {
         await FileSystem.deleteAsync(this.currentTempFile, {
@@ -1100,16 +1509,25 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       this.currentTempFile = null;
     }
 
-    // Clear pending audio chunks
-    this.audioChunks = [];
+    // 4. MEMORY FIX: Flush all pending audio chunks
+    this.flushAudioQueue();
+
+    // 5. Clear any partial assistant text
+    this.currentAssistantText = "";
+
+    // 6. Update state
     this.isPlayingAudio = false;
     this.onSpeakingChange?.(false);
 
     // Recording should still be active - it was never stopped
+    // Note: We don't send response.cancel because OpenAI's server VAD
+    // automatically handles interruption. Sending cancel when no response
+    // is active causes "Cancellation failed" errors.
   }
 
   /**
    * Add transcription entry
+   * Limits to last 50 entries to prevent memory buildup on long sessions
    */
   private addTranscription(role: "user" | "model", text: string) {
     const entry: TranscriptionEntry = {
@@ -1118,6 +1536,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       timestamp: Date.now(),
     };
     this.transcriptions.push(entry);
+
+    // Prevent memory buildup - keep only last 50 transcriptions
+    if (this.transcriptions.length > 50) {
+      this.transcriptions = this.transcriptions.slice(-50);
+    }
+
     this.onTranscriptionUpdate?.([...this.transcriptions]);
   }
 
@@ -1171,6 +1595,7 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
 
   /**
    * Check if AI is already saying a closing/goodbye message
+   * If detected, mark session as ending and complete after audio finishes
    */
   private checkForClosingPhrase(transcript: string) {
     const lowerTranscript = transcript.toLowerCase();
@@ -1179,12 +1604,32 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       (phrase) => lowerTranscript.includes(phrase),
     );
 
-    if (hasClosingPhrase) {
+    if (hasClosingPhrase && !this.aiIsAlreadyClosing) {
       if (__DEV__)
         console.log(
-          "[RealtimeVoice] AI is already closing - will skip extra prompt",
+          "[RealtimeVoice] AI is already closing - will complete session after audio",
         );
       this.aiIsAlreadyClosing = true;
+      this.isSessionEnding = true;
+
+      // Cancel any pending timers - AI is already saying goodbye
+      if (this.sessionTimer) {
+        clearTimeout(this.sessionTimer);
+        this.sessionTimer = null;
+      }
+      if (this.wrapUpTimer) {
+        clearTimeout(this.wrapUpTimer);
+        this.wrapUpTimer = null;
+      }
+
+      // Complete session after current audio finishes (give it 8 seconds max)
+      setTimeout(() => {
+        if (this.isConnected && !this.isSessionCompleting) {
+          if (__DEV__)
+            console.log("[RealtimeVoice] Completing session after AI closing message");
+          this.completeSession();
+        }
+      }, 8000);
     }
   }
 
@@ -1282,18 +1727,54 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       this.audioStreamInterval = null;
     }
 
-    // Stop recording
-    if (this.recording) {
+    // ANDROID MEMORY FIX: Clear keepalive and memory monitor
+    if (this.keepaliveInterval) {
+      clearInterval(this.keepaliveInterval);
+      this.keepaliveInterval = null;
+    }
+
+    if (this.memoryCheckInterval) {
+      clearInterval(this.memoryCheckInterval);
+      this.memoryCheckInterval = null;
+    }
+
+    // Stop streaming playback if active
+    if (this.isStreamingPlayback) {
+      await this.stopStreamingPlayback();
+    }
+
+    // Stop recording (platform-specific)
+    if (Platform.OS === "android") {
+      // Stop Android recording (expo-audio-stream)
+      if (this.androidRecordingSubscription) {
+        this.androidRecordingSubscription.remove();
+        this.androidRecordingSubscription = null;
+      }
       try {
-        await this.recording.stopAndUnloadAsync();
+        await ExpoPlayAudioStream.stopRecording();
       } catch {
         // Ignore
       }
-      this.recording = null;
+      // Fully destroy to release native resources
+      try {
+        ExpoPlayAudioStream.destroy();
+      } catch {
+        // Ignore
+      }
+    } else {
+      // Stop iOS recording (expo-av)
+      if (this.recording) {
+        try {
+          await this.recording.stopAndUnloadAsync();
+        } catch {
+          // Ignore
+        }
+        this.recording = null;
+      }
     }
 
-    // Clear pending audio chunks
-    this.audioChunks = [];
+    // MEMORY FIX: Clear pending audio chunks with deallocation hint
+    this.flushAudioQueue();
 
     // Stop playback
     if (this.currentSound) {

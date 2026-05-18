@@ -33,6 +33,11 @@ const getAdaptiveDelay = (text: string): number => {
   return 1200;
 };
 
+export interface UseSamsaraTextOptions {
+  /** Episode ID from mobile for unified tracking */
+  episodeId?: string;
+}
+
 export interface UseSamsaraTextReturn {
   state: SamsaraTextState;
   /** Start the session - sends initial AI greeting */
@@ -47,7 +52,8 @@ export interface UseSamsaraTextReturn {
   isSessionComplete: boolean;
 }
 
-export const useSamsaraText = (): UseSamsaraTextReturn => {
+export const useSamsaraText = (options: UseSamsaraTextOptions = {}): UseSamsaraTextReturn => {
+  const { episodeId } = options;
   const [state, setState] = useState<SamsaraTextState>({
     status: SessionStatus.IDLE,
     messages: [],
@@ -206,7 +212,7 @@ export const useSamsaraText = (): UseSamsaraTextReturn => {
         await samsaraTextService.sendMessageStreaming("[SESSION_START]", () => {
           // Chunks arrive but we don't display them progressively
           // We wait for full response to process with pauses
-        });
+        }, episodeId);
 
       // After streaming completes, process [PAUSE] markers for proper timing
       // Messages are added here, not before
@@ -226,7 +232,7 @@ export const useSamsaraText = (): UseSamsaraTextReturn => {
           error instanceof Error ? error.message : "Failed to start session",
       }));
     }
-  }, [resetIdleTimer, processResponseWithPauses]);
+  }, [resetIdleTimer, processResponseWithPauses, episodeId]);
 
   const sendMessage = useCallback(
     async (message: string) => {
@@ -256,7 +262,7 @@ export const useSamsaraText = (): UseSamsaraTextReturn => {
           await samsaraTextService.sendMessageStreaming(message.trim(), () => {
             // Chunks arrive but we don't display them progressively
             // We wait for full response to process with pauses
-          });
+          }, episodeId);
 
         // After streaming completes, process [PAUSE] markers for proper timing
         // Messages are added here, not before
@@ -277,7 +283,7 @@ export const useSamsaraText = (): UseSamsaraTextReturn => {
         }));
       }
     },
-    [resetIdleTimer, processResponseWithPauses],
+    [resetIdleTimer, processResponseWithPauses, episodeId],
   );
 
   const resetConversation = useCallback(() => {

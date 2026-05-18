@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Gradient Background Component
+ * steadyself Design System - Gradient Background Component
  *
  * Decorative gradient background elements used across screens.
  * Creates soft, smoky purple gradient shapes (triangles, pentagons, circles) with blur filters.

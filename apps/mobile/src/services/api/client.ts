@@ -84,6 +84,8 @@ export interface UserContext {
   effectiveCopingStrategies: string[];
   importantValues: string[];
   lastUpdated: string | null;
+  /** Set to true after user completes their first Samsara session */
+  hasCompletedSamsaraSession?: boolean;
 }
 
 export interface ConsentFlags {

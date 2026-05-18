@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Shapes
+ * steadyself Design System - Shapes
  *
  * Decorative shapes used throughout the app
  * All shapes are paired with supporting text to ensure meaning is conveyed visually and verbally

@@ -24,9 +24,10 @@ cd apps/mobile && pnpm web        # Run in web browser
 pnpm lint                         # ESLint across all workspaces
 
 # Supabase
-cd apps/cloud && supabase db push           # Deploy database migrations
-cd apps/cloud && supabase functions deploy  # Deploy edge functions
-cd apps/cloud && supabase status            # View local endpoints
+cd apps/cloud && supabase db push                          # Deploy database migrations
+cd apps/cloud && supabase functions deploy <name>          # Deploy single edge function
+cd apps/cloud && supabase functions deploy --no-verify-jwt # Deploy all functions
+cd apps/cloud && supabase status                           # View local endpoints
 ```
 
 ## Architecture
@@ -34,18 +35,24 @@ cd apps/cloud && supabase status            # View local endpoints
 ### Monorepo Structure
 - `apps/mobile/` - React Native/Expo app (iOS, Android, Web)
 - `apps/cloud/` - Supabase backend (PostgreSQL, Edge Functions, Auth)
+- `docs/` - Project documentation (AI tuning, exercises, deployment)
 
 ### Mobile App (`apps/mobile/`)
 
-**Tech Stack**: React Native 0.81 / Expo 54 / TypeScript / Supabase
+**Tech Stack**: React Native 0.81.5 / Expo 54 / TypeScript / Supabase
 
 **Key directories**:
 - `src/screens/` - Feature-based screen flows (onboarding, samsara, managingAnxiety, aftercare, settings)
 - `src/components/` - Reusable UI components
 - `src/primitives/` - Atomic design elements (logo, icon, orb)
-- `src/services/` - Business logic and API calls
+- `src/services/` - Business logic, hooks, and API calls
+  - `services/auth/` - Authentication (email, OAuth with Google/Apple)
+  - `services/samsara/` - AI chat services (text and realtime voice)
+  - `services/hooks/` - Data hooks (useUser, useProgram, usePreferences, etc.)
+  - `services/notifications/` - Push notification handling
+  - `services/tts/` - Text-to-speech voice helpers
 - `lib/supabase.ts` - Supabase client with AsyncStorage session persistence
-- `constants/supabase.ts` - Environment-aware Supabase URLs
+- `lib/amplitude.ts` - Analytics integration
 
 **Flow pattern**: App uses flow-based navigation (OnboardingFlow, SamsaraFlow, ManagingAnxietyFlow, SettingsFlow)
 
@@ -67,17 +74,31 @@ cd apps/cloud && supabase status            # View local endpoints
 - `journal_entries` - Text entries with AI summaries
 - `subscriptions` - Billing tiers (free/premium)
 
-**Edge Functions** (Deno/TypeScript):
-- `/samsara-chat` - Text chat using Google Gemini 2.0 Flash
-- `/samsara-voice` - Voice AI responses
+**Edge Functions** (Deno/TypeScript in `supabase/functions/`):
+- `/samsara-chat` - Text chat with AI (multi-provider support)
+- `/samsara-realtime-token` - Token generation for realtime voice sessions
+- `/google-signin` - Google OAuth token verification
+- `/delete-account` - Account deletion with data cleanup
 
-**Note**: Edge functions use in-memory session storage (Map); needs persistent storage for production.
+**Shared Utilities** (`supabase/functions/_shared/`):
+- `ai-provider.ts` - Vendor-agnostic AI abstraction (Gemini primary, OpenAI/Anthropic fallbacks)
+- `rate-limiter.ts` - Per-user rate limiting (15 req/min)
+- `request-cache.ts` - Request deduplication (5s TTL)
+- `retry.ts` - Exponential backoff (1s, 2s, 4s delays)
+- `prompts.ts` - Samsara AI system prompts
+- `episode-service.ts` - Episode data access
+
+**Note**: Edge functions use in-memory session storage (Map) - state is per-instance, not global.
 
 ### Key Dependencies
 - @supabase/supabase-js - Database & auth
 - @google/genai - AI integration (Gemini)
+- @amplitude/analytics-react-native - Analytics
+- @sentry/react-native - Error tracking & observability
 - expo-av, expo-speech - Audio/video, text-to-speech
-- @react-native-voice/voice - Speech-to-text
+- expo-speech-recognition - Speech-to-text
+- expo-updates - OTA updates
+- @shopify/react-native-skia - Custom graphics (orb animations)
 
 ## Environment Configuration
 
@@ -87,9 +108,16 @@ Dev Supabase URLs:
 
 Required env vars: `DATABASE_PASSWORD`, `PROJECT_URL`, `PROJECT_ID` (see `.env.example`)
 
+AI Provider env vars (edge functions):
+- `GEMINI_API_KEY` - Primary AI provider
+- `OPENAI_API_KEY` - Fallback provider (optional)
+- `ANTHROPIC_API_KEY` - Fallback provider (optional)
+- `AI_PROVIDER` - Override primary provider (default: "gemini")
+
 ## Important Notes
 
 - No package.json in `apps/cloud/` - Supabase functions use Deno's native TypeScript
 - All database access goes through Supabase Auth with RLS policies enforcing data isolation
 - Docker compose file exists but is legacy - infrastructure moved to Supabase
 - Package manager is pnpm@10.0.0
+- Gemini model `gemini-2.0-flash` may be deprecated - use `gemini-2.5-flash` or check available models

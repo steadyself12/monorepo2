@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Orb Component
+ * steadyself Design System - Orb Component
  *
  * The Samsara orb visual element.
  */

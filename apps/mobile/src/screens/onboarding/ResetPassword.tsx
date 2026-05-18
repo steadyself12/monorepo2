@@ -4,7 +4,7 @@
  * Screen for setting a new password after clicking reset link from email.
  * User is already authenticated via the reset token - they just need to enter new password.
  */
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   TextInput,
   KeyboardAvoidingView,
@@ -12,6 +12,7 @@ import {
   TouchableOpacity,
   View,
   Alert,
+  ScrollView,
 } from "react-native";
 import Svg, { Path } from "react-native-svg";
 import {
@@ -28,6 +29,7 @@ import {
 import { IconButton } from "../../components/IconButton";
 import { Button } from "../../components/Button";
 import { authService } from "../../services/auth";
+import { supabase } from "../../../lib/supabase";
 
 // ============================================
 // TYPES
@@ -165,18 +167,78 @@ export const ResetPassword: React.FC<ResetPasswordProps> = ({
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  const [sessionValid, setSessionValid] = useState<boolean | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+
+  // Verify session on mount - user must be authenticated to reset password
+  useEffect(() => {
+    const checkSession = async () => {
+      try {
+        const { data: { session }, error } = await supabase.auth.getSession();
+
+        if (__DEV__) {
+          console.log("[ResetPassword] Session check:", {
+            hasSession: !!session,
+            userId: session?.user?.id,
+            error: error?.message
+          });
+        }
+
+        if (error) {
+          setSessionError(error.message);
+          setSessionValid(false);
+          return;
+        }
+
+        if (!session) {
+          setSessionError("No active session. The reset link may have expired.");
+          setSessionValid(false);
+          return;
+        }
+
+        setSessionValid(true);
+      } catch (err) {
+        if (__DEV__) {
+          console.error("[ResetPassword] Session check error:", err);
+        }
+        setSessionError("Failed to verify session");
+        setSessionValid(false);
+      }
+    };
+
+    checkSession();
+  }, []);
 
   // Validation
   const passwordsMatch = newPassword === confirmPassword;
   const isValidLength = newPassword.length >= 8;
-  const isValid = isValidLength && passwordsMatch && newPassword.length > 0;
+  const isValid = isValidLength && passwordsMatch && newPassword.length > 0 && sessionValid === true;
 
   const handleResetPassword = async () => {
     if (!isValid) return;
 
+    // Double-check session before update
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) {
+      Alert.alert(
+        "Session Expired",
+        "Your password reset session has expired. Please request a new reset link.",
+        [{ text: "OK", onPress: onClose }]
+      );
+      return;
+    }
+
     setIsLoading(true);
     try {
+      if (__DEV__) {
+        console.log("[ResetPassword] Attempting password update...");
+      }
+
       const result = await authService.updatePassword(newPassword);
+
+      if (__DEV__) {
+        console.log("[ResetPassword] Update result:", result);
+      }
 
       if (result && result.success) {
         Alert.alert(
@@ -191,7 +253,7 @@ export const ResetPassword: React.FC<ResetPasswordProps> = ({
       }
     } catch (error: any) {
       if (__DEV__) {
-        console.error("Reset password error:", error);
+        console.error("[ResetPassword] Update error:", error);
       }
       Alert.alert("Error", error?.message || "An unexpected error occurred");
     } finally {
@@ -199,11 +261,82 @@ export const ResetPassword: React.FC<ResetPasswordProps> = ({
     }
   };
 
+  // Show loading while checking session
+  if (sessionValid === null) {
+    return (
+      <Screen>
+        <Row align="center" justify="space-between" px="default" py="xxs">
+          <Box width={48} height={48} />
+          <Typography variant="body-lg-semibold" color="primary">
+            Reset password
+          </Typography>
+          <IconButton
+            icon={<XMarkIcon />}
+            variant="ghost"
+            size="medium"
+            onPress={onClose}
+            accessibilityLabel="Close"
+          />
+        </Row>
+        <Flex flex={1} align="center" justify="center">
+          <Typography variant="body-default" color="secondary">
+            Verifying session...
+          </Typography>
+        </Flex>
+        <HomeIndicator />
+      </Screen>
+    );
+  }
+
+  // Show error if session is invalid
+  if (sessionValid === false) {
+    return (
+      <Screen>
+        <Row align="center" justify="space-between" px="default" py="xxs">
+          <Box width={48} height={48} />
+          <Typography variant="body-lg-semibold" color="primary">
+            Reset password
+          </Typography>
+          <IconButton
+            icon={<XMarkIcon />}
+            variant="ghost"
+            size="medium"
+            onPress={onClose}
+            accessibilityLabel="Close"
+          />
+        </Row>
+        <Flex flex={1} px="default" align="center" justify="center">
+          <Typography
+            variant="body-default"
+            color="secondary"
+            style={{ textAlign: "center", marginBottom: spacing.lg }}
+          >
+            {sessionError || "Unable to verify your session."}
+          </Typography>
+          <Typography
+            variant="body-small"
+            color="secondary"
+            style={{ textAlign: "center", marginBottom: spacing.xl }}
+          >
+            Please request a new password reset link from the sign-in screen.
+          </Typography>
+          <Button
+            label="Close"
+            variant="filled"
+            onPress={onClose}
+          />
+        </Flex>
+        <HomeIndicator />
+      </Screen>
+    );
+  }
+
   return (
     <Screen>
       <KeyboardAvoidingView
         behavior={Platform.OS === "ios" ? "padding" : "height"}
         style={{ flex: 1 }}
+        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
       >
         {/* Header */}
         <Row align="center" justify="space-between" px="default" py="xxs">
@@ -220,61 +353,66 @@ export const ResetPassword: React.FC<ResetPasswordProps> = ({
           />
         </Row>
 
-        {/* Content */}
-        <Flex flex={1} px="default" pt="xl">
-          <Typography
-            variant="body-default"
-            color="secondary"
-            style={{ marginBottom: spacing.xl }}
-          >
-            Enter your new password below. Make sure it's at least 8 characters
-            long.
-          </Typography>
+        <ScrollView
+          contentContainerStyle={{ flexGrow: 1 }}
+          keyboardShouldPersistTaps="handled"
+        >
+          {/* Content */}
+          <Flex flex={1} px="default" pt="xl">
+            <Typography
+              variant="body-default"
+              color="secondary"
+              style={{ marginBottom: spacing.xl }}
+            >
+              Enter your new password below. Make sure it's at least 8 characters
+              long.
+            </Typography>
 
-          <Flex gap={32}>
-            {/* New Password */}
-            <PasswordInput
-              label="New password"
-              value={newPassword}
-              onChangeText={setNewPassword}
-            />
+            <Flex gap={32}>
+              {/* New Password */}
+              <PasswordInput
+                label="New password"
+                value={newPassword}
+                onChangeText={setNewPassword}
+              />
 
-            {/* Confirm New Password */}
-            <PasswordInput
-              label="Confirm new password"
-              value={confirmPassword}
-              onChangeText={setConfirmPassword}
-            />
+              {/* Confirm New Password */}
+              <PasswordInput
+                label="Confirm new password"
+                value={confirmPassword}
+                onChangeText={setConfirmPassword}
+              />
 
-            {/* Validation hints */}
-            {newPassword.length > 0 && (
-              <Flex gap={8}>
-                <Typography
-                  variant="body-small"
-                  style={{
-                    color: isValidLength
-                      ? colors.status.success
-                      : colors.status.error,
-                  }}
-                >
-                  {isValidLength ? "✓" : "✗"} At least 8 characters
-                </Typography>
-                {confirmPassword.length > 0 && (
+              {/* Validation hints */}
+              {newPassword.length > 0 && (
+                <Flex gap={8}>
                   <Typography
                     variant="body-small"
                     style={{
-                      color: passwordsMatch
-                        ? colors.status.success
-                        : colors.status.error,
+                      color: isValidLength
+                        ? colors.semantic.success
+                        : colors.semantic.error,
                     }}
                   >
-                    {passwordsMatch ? "✓" : "✗"} Passwords match
+                    {isValidLength ? "✓" : "✗"} At least 8 characters
                   </Typography>
-                )}
-              </Flex>
-            )}
+                  {confirmPassword.length > 0 && (
+                    <Typography
+                      variant="body-small"
+                      style={{
+                        color: passwordsMatch
+                          ? colors.semantic.success
+                          : colors.semantic.error,
+                      }}
+                    >
+                      {passwordsMatch ? "✓" : "✗"} Passwords match
+                    </Typography>
+                  )}
+                </Flex>
+              )}
+            </Flex>
           </Flex>
-        </Flex>
+        </ScrollView>
 
         {/* Reset Password Button */}
         <Box px="default" pt="default">

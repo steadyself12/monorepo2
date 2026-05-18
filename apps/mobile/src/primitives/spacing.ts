@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Spacing
+ * steadyself Design System - Spacing
  *
  * Global spacing scale for padding, gaps, and margins
  * Based on Figma design specifications

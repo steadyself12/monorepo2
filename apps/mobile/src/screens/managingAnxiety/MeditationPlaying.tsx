@@ -32,7 +32,6 @@ import {
   PlayIcon,
   PauseIcon,
   BackwardIcon,
-  ForwardIcon,
   BlurredLogo,
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
@@ -200,11 +199,11 @@ export const MeditationPlaying: React.FC<MeditationPlayingProps> = ({
         true,
         {
           title: title,
-          artist: "SteadySelf",
+          artist: "steadyself",
           albumTitle: "Guided Meditation",
         },
         {
-          showSeekForward: true,
+          showSeekForward: false,
           showSeekBackward: true,
         },
       );
@@ -506,11 +505,11 @@ export const MeditationPlaying: React.FC<MeditationPlayingProps> = ({
         true,
         {
           title: title,
-          artist: "SteadySelf",
+          artist: "steadyself",
           albumTitle: "Guided Meditation",
         },
         {
-          showSeekForward: true,
+          showSeekForward: false,
           showSeekBackward: true,
         },
       );
@@ -567,13 +566,13 @@ export const MeditationPlaying: React.FC<MeditationPlayingProps> = ({
         py="sm"
         style={{ zIndex: 1 }}
       >
-        {/* Progress Slider */}
+        {/* Progress Slider - Display only, no seeking allowed */}
         <Slider
           style={{ width: "100%", height: 30 }}
           minimumValue={0}
           maximumValue={1}
           value={sliderValue}
-          onSlidingComplete={handleSeek}
+          disabled={true}
           minimumTrackTintColor={colors.product.white}
           maximumTrackTintColor={colors.neutralDark[300]}
           thumbTintColor={colors.product.white}
@@ -591,7 +590,7 @@ export const MeditationPlaying: React.FC<MeditationPlayingProps> = ({
 
         {/* Playback Controls */}
         <Row justify="center" align="center" gap={24}>
-          {/* Skip Backward */}
+          {/* Skip Backward - Allow re-listening */}
           <TouchableOpacity onPress={handleSkipBackward}>
             <Row align="center" gap={4}>
               <Typography variant="body-small" color="secondary">
@@ -610,15 +609,8 @@ export const MeditationPlaying: React.FC<MeditationPlayingProps> = ({
             accessibilityLabel={isPlaying ? "Pause" : "Play"}
           />
 
-          {/* Skip Forward */}
-          <TouchableOpacity onPress={handleSkipForward}>
-            <Row align="center" gap={4}>
-              <ForwardIcon size={24} color={colors.text.secondary} />
-              <Typography variant="body-small" color="secondary">
-                10
-              </Typography>
-            </Row>
-          </TouchableOpacity>
+          {/* Spacer to balance layout (skip forward removed) */}
+          <Box width={56} />
         </Row>
       </Box>
 

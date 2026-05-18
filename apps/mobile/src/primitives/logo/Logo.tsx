@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Logo
+ * steadyself Design System - Logo
  *
  * Primary logo, logo with wordmark variants
  * Based on Figma design specifications

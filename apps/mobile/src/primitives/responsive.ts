@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Responsive Utilities
+ * steadyself Design System - Responsive Utilities
  *
  * Provides consistent scaling across all device sizes.
  * Uses iPhone 14 Pro (393 x 852) as the base design reference.

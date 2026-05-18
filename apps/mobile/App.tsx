@@ -1,5 +1,5 @@
 /**
- * SteadySelf Mobile App
+ * steadyself Mobile App
  *
  * Main entry point for the mobile application
  */
@@ -53,8 +53,10 @@ function App() {
   const startupRecorded = useRef(false);
   const initialLoadCompleteRef = useRef(false);
   const [showResetPassword, setShowResetPassword] = useState(false);
+  // Track if email verification just completed via deep link (triggers navigation in OnboardingFlow)
+  const [emailVerificationCompleted, setEmailVerificationCompleted] = useState(false);
 
-  const [fontsLoaded] = useFonts({
+  const [fontsLoaded, fontError] = useFonts({
     "DMSerifDisplay-Regular": DMSerifDisplay_400Regular,
     "DMSerifDisplay-Italic": DMSerifDisplay_400Regular_Italic,
     "DMSerifText-Regular": DMSerifText_400Regular,
@@ -64,6 +66,7 @@ function App() {
     "Rubik-SemiBold": Rubik_600SemiBold,
     "Rubik-Bold": Rubik_700Bold,
   });
+
 
   // Initialize observability service
   useEffect(() => {
@@ -163,7 +166,9 @@ function App() {
 
   useEffect(() => {
     // Hide splash screen once fonts AND initial auth state are ready
-    if (fontsLoaded && !authLoading && !initialLoadCompleteRef.current) {
+    // Also proceed if font loading failed to prevent stuck splash screen
+    const fontsReady = fontsLoaded || fontError;
+    if (fontsReady && !authLoading && !initialLoadCompleteRef.current) {
       SplashScreen.hideAsync();
       initialLoadCompleteRef.current = true;
 
@@ -174,15 +179,39 @@ function App() {
         startupRecorded.current = true;
       }
     }
-  }, [fontsLoaded, authLoading]);
+  }, [fontsLoaded, fontError, authLoading]);
 
   // Set up OAuth URL listener for deep link handling
   useEffect(() => {
     const cleanup = setupOAuthUrlListener((result) => {
+      if (__DEV__) {
+        console.log("[App] OAuth callback result:", {
+          success: result.success,
+          isRecovery: result.isRecovery,
+          isNewUser: result.isNewUser,
+          error: result.error,
+        });
+      }
+
       // Auth state will be updated automatically via onAuthStateChange
       // If this is a password recovery flow, show the reset password screen
       if (result.success && result.isRecovery) {
+        if (__DEV__) {
+          console.log("[App] Showing reset password modal");
+        }
         setShowResetPassword(true);
+      } else if (result.success && !result.isRecovery) {
+        // Email verification or OAuth completed - signal to OnboardingFlow
+        // This handles the case where user clicks email verification link
+        if (__DEV__) {
+          console.log("[App] Auth callback success - signaling email verification completed");
+        }
+        setEmailVerificationCompleted(true);
+      } else if (!result.success && result.error) {
+        // Log error for debugging
+        if (__DEV__) {
+          console.error("[App] OAuth callback error:", result.error);
+        }
       }
     });
 
@@ -191,7 +220,9 @@ function App() {
 
   // Wait for fonts and initial auth check to complete
   // Only block on authLoading during initial load to prevent unmounting during auth operations
-  if (!fontsLoaded || (!initialLoadCompleteRef.current && authLoading)) {
+  // Also proceed if font loading failed (fontError) to prevent infinite blank screen
+  const fontsReady = fontsLoaded || fontError;
+  if (!fontsReady || (!initialLoadCompleteRef.current && authLoading)) {
     return null;
   }
 
@@ -206,6 +237,8 @@ function App() {
           onComplete={handleComplete}
           // Always start at splash - OnboardingFlow handles auth-based routing
           initialStep="splash"
+          emailVerificationCompleted={emailVerificationCompleted}
+          onEmailVerificationHandled={() => setEmailVerificationCompleted(false)}
         />
 
         {/* Reset Password Modal - shown when user clicks reset password link in email */}

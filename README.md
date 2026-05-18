@@ -1,6 +1,6 @@
 # SteadySelf
 
-Mental health support app with AI companion "Samsara" for anxiety management.
+Mental health app with AI copilot "Samsara" for anxiety management. 
 
 ## Project Structure
 

@@ -1,7 +1,7 @@
 /**
  * Notification Service
  *
- * Handles push notifications for the SteadySelf app:
+ * Handles push notifications for the steadyself app:
  * - Daily check-ins: Gentle prompts to pause and notice how you're feeling
  * - Grounding prompts: Short cues to help recentre during overwhelming moments
  * - My Steady Plan: Daily nudge to stay consistent with 33-day plan
@@ -191,7 +191,7 @@ export const requestPermissions = async (): Promise<boolean> => {
   // Configure Android notification channel
   if (Platform.OS === "android") {
     await Notifications.setNotificationChannelAsync("default", {
-      name: "SteadySelf Notifications",
+      name: "steadyself Notifications",
       importance: Notifications.AndroidImportance.HIGH,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: "#9D8DFF", // Purple accent color

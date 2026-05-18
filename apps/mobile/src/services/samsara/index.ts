@@ -13,6 +13,8 @@ export * from "./constants";
 // Services
 export { samsaraTextService } from "./samsaraTextService";
 export { samsaraRealtimeService } from "./samsaraRealtimeService";
+export { sessionPersistence } from "./sessionPersistence";
+export type { PersistedSession } from "./sessionPersistence";
 
 // Hooks
 export { useSamsaraText } from "./useSamsaraText";

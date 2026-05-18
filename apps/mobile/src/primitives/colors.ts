@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Colors
+ * steadyself Design System - Colors
  *
  * Primary colors, gradients, neutrals, and semantic colors
  * Based on Figma design specifications

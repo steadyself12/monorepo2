@@ -33,7 +33,7 @@ function ensureGoogleSignInConfigured(): boolean {
   }
 
   try {
-    const config: Parameters<typeof GoogleSignin.configure>[0] = {
+    const config: Parameters<typeof GoogleSignin.configure>[0] & { iosClientId?: string } = {
       webClientId,
       scopes: ["profile", "email"],
       offlineAccess: true,
@@ -44,7 +44,7 @@ function ensureGoogleSignInConfigured(): boolean {
       config.iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
     }
 
-    GoogleSignin.configure(config);
+    GoogleSignin.configure(config as Parameters<typeof GoogleSignin.configure>[0]);
     googleSignInConfigured = true;
     return true;
   } catch (error) {

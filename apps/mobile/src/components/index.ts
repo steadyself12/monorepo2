@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Components
+ * steadyself Design System - Components
  *
  * Reusable UI components built from primitives
  */

@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Box Component
+ * steadyself Design System - Box Component
  *
  * A primitive layout component for creating containers with design system tokens.
  * Eliminates the need for StyleSheet in most cases.

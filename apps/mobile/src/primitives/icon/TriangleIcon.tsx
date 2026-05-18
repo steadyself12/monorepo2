@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Triangle Icon
+ * steadyself Design System - Triangle Icon
  *
  * Custom triangle icon for benefit cards
  */

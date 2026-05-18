@@ -5,7 +5,7 @@
  * Streams raw audio to OpenAI which handles VAD and echo cancellation server-side.
  */
 import { useState, useCallback, useEffect, useRef } from "react";
-import { AppState, AppStateStatus } from "react-native";
+import { AppState, AppStateStatus, Platform } from "react-native";
 import { SessionStatus, TranscriptionEntry, SamsaraVoiceState } from "./types";
 import { samsaraRealtimeService } from "./samsaraRealtimeService";
 
@@ -37,9 +37,13 @@ export const useSamsaraRealtime = (
   const isConnectedRef = useRef(false);
   const wasConnectedBeforeBackgroundRef = useRef(false);
   const appStateRef = useRef(AppState.currentState);
+  const backgroundTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef(true);
 
   // Set up service callbacks on mount
   useEffect(() => {
+    isMountedRef.current = true;
+
     samsaraRealtimeService.setCallbacks({
       onStatusChange: (status) => {
         setState((prev) => ({
@@ -71,17 +75,38 @@ export const useSamsaraRealtime = (
     }
 
     // Handle app state changes (disconnect when backgrounded, reconnect when foregrounded)
+    // Android: Debounce to avoid false positives from permission dialogs
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      // Clear any pending background timer when state changes
+      if (backgroundTimerRef.current) {
+        clearTimeout(backgroundTimerRef.current);
+        backgroundTimerRef.current = null;
+      }
+
       // Going to background - disconnect but remember we were connected
       if (
         appStateRef.current.match(/active/) &&
         nextAppState.match(/inactive|background/)
       ) {
         if (isConnectedRef.current) {
-          if (__DEV__)
-            console.log("[RealtimeVoice] App backgrounded - disconnecting");
-          wasConnectedBeforeBackgroundRef.current = true;
-          samsaraRealtimeService.disconnect();
+          // Android: Debounce background detection to avoid false positives
+          // from permission dialogs, system UI, etc.
+          const delay = Platform.OS === "android" ? 1000 : 0;
+
+          if (delay > 0) {
+            backgroundTimerRef.current = setTimeout(() => {
+              if (!isMountedRef.current) return;
+              if (__DEV__)
+                console.log("[RealtimeVoice] App backgrounded - disconnecting");
+              wasConnectedBeforeBackgroundRef.current = true;
+              samsaraRealtimeService.disconnect();
+            }, delay);
+          } else {
+            if (__DEV__)
+              console.log("[RealtimeVoice] App backgrounded - disconnecting");
+            wasConnectedBeforeBackgroundRef.current = true;
+            samsaraRealtimeService.disconnect();
+          }
         }
       }
 
@@ -90,6 +115,12 @@ export const useSamsaraRealtime = (
         appStateRef.current.match(/inactive|background/) &&
         nextAppState === "active"
       ) {
+        // Cancel any pending background disconnect
+        if (backgroundTimerRef.current) {
+          clearTimeout(backgroundTimerRef.current);
+          backgroundTimerRef.current = null;
+        }
+
         if (wasConnectedBeforeBackgroundRef.current) {
           if (__DEV__)
             console.log("[RealtimeVoice] App foregrounded - reconnecting");
@@ -97,6 +128,7 @@ export const useSamsaraRealtime = (
 
           // Small delay to let audio system settle after phone call
           setTimeout(() => {
+            if (!isMountedRef.current) return;
             samsaraRealtimeService.connect().catch((error) => {
               if (__DEV__)
                 console.error("[RealtimeVoice] Reconnect failed:", error);
@@ -120,6 +152,12 @@ export const useSamsaraRealtime = (
 
     // Cleanup on unmount
     return () => {
+      isMountedRef.current = false;
+      if (backgroundTimerRef.current) {
+        clearTimeout(backgroundTimerRef.current);
+        backgroundTimerRef.current = null;
+      }
+      wasConnectedBeforeBackgroundRef.current = false; // Prevent reconnect after unmount
       subscription.remove();
       samsaraRealtimeService.disconnect();
       samsaraRealtimeService.clearCallbacks();
@@ -141,6 +179,8 @@ export const useSamsaraRealtime = (
   }, []);
 
   const disconnect = useCallback(async () => {
+    // Clear reconnect flag - user explicitly disconnected
+    wasConnectedBeforeBackgroundRef.current = false;
     await samsaraRealtimeService.disconnect();
   }, []);
 

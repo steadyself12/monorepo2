@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Slider Component
+ * steadyself Design System - Slider Component
  *
  * A styled slider with number labels for rating scales.
  */

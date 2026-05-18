@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Flex Component
+ * steadyself Design System - Flex Component
  *
  * A flexbox layout primitive with design system tokens.
  * Extends Box with flexbox-specific properties.

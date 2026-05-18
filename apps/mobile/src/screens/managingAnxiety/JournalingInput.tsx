@@ -11,8 +11,9 @@ import {
   KeyboardAvoidingView,
   Platform,
   TouchableOpacity,
+  Dimensions,
 } from "react-native";
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
+import { GradientEllipse } from "../../components/GradientEllipse";
 import {
   Screen,
   HomeIndicator,
@@ -27,6 +28,7 @@ import {
   PaperAirplaneIcon,
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
+import { track } from "../../../lib/amplitude";
 
 // ============================================
 // TYPES
@@ -48,72 +50,13 @@ export interface JournalingInputProps {
   onSubmit?: (text: string) => void;
 }
 
-// ============================================
-// AMBER GRADIENT ELLIPSE COMPONENT
-// ============================================
-const AmberGradientEllipse: React.FC = () => {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        top: 50,
-        left: -200,
-        width: 500,
-        height: 800,
-        zIndex: 0,
-      }}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 500 800">
-        <Defs>
-          <RadialGradient
-            id="amberGradientInput"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop
-              offset="0%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.5"
-            />
-            <Stop
-              offset="25%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.35"
-            />
-            <Stop
-              offset="50%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.2"
-            />
-            <Stop
-              offset="75%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.08"
-            />
-            <Stop
-              offset="100%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0"
-            />
-          </RadialGradient>
-        </Defs>
-        <Ellipse
-          cx="250"
-          cy="400"
-          rx="250"
-          ry="400"
-          fill="url(#amberGradientInput)"
-        />
-      </Svg>
-    </View>
-  );
-};
 
 // ============================================
 // JOURNALING INPUT SCREEN
 // ============================================
+// Get screen dimensions for responsive sizing
+const { height: screenHeight } = Dimensions.get("window");
+
 export const JournalingInput: React.FC<JournalingInputProps> = ({
   question = "What are you",
   highlightedWord = "grateful",
@@ -125,6 +68,9 @@ export const JournalingInput: React.FC<JournalingInputProps> = ({
 }) => {
   const [text, setText] = useState(initialValue);
 
+  // Responsive input height based on screen size (roughly 25% of screen height)
+  const inputBoxHeight = Math.max(150, Math.min(250, screenHeight * 0.25));
+
   // Sync text when initialValue changes (e.g., loading existing entry)
   useEffect(() => {
     setText(initialValue);
@@ -132,6 +78,7 @@ export const JournalingInput: React.FC<JournalingInputProps> = ({
 
   const handleSubmit = () => {
     if (text.trim()) {
+      track("mobile_micro_journaling_send_message");
       onSubmit?.(text.trim());
     }
   };
@@ -143,7 +90,12 @@ export const JournalingInput: React.FC<JournalingInputProps> = ({
         style={{ flex: 1 }}
       >
         {/* Decorative Amber Gradient at top */}
-        <AmberGradientEllipse />
+        <GradientEllipse
+          color="amber"
+          width={500}
+          height={800}
+          style={{ top: 50, left: -200, bottom: undefined, right: undefined, zIndex: 0 }}
+        />
 
         {/* Header with Close Button */}
         <Row
@@ -162,28 +114,29 @@ export const JournalingInput: React.FC<JournalingInputProps> = ({
           />
         </Row>
 
-        {/* Question - Bigger and Centered */}
-        <Flex px="default" py="xxl" align="center" style={{ zIndex: 1 }}>
-          <Typography variant="h1" align="center">
-            {question}{" "}
-            <Typography
-              variant="h1-italic"
-              color="accent"
-              style={{ color: colors.secondary.amber }}
-            >
-              {highlightedWord}
-            </Typography>{" "}
-            {suffix}
-          </Typography>
-        </Flex>
+        {/* Content Container - Top aligned */}
+        <Flex flex={1} px="default" justify="flex-start" style={{ zIndex: 1 }}>
+          {/* Question at top */}
+          <Box mt="xl" mb="lg">
+            <Typography variant="h1" align="center">
+              {question}{" "}
+              <Typography
+                variant="h1-italic"
+                color="accent"
+                style={{ color: colors.secondary.amber }}
+              >
+                {highlightedWord}
+              </Typography>{" "}
+              {suffix}
+            </Typography>
+          </Box>
 
-        {/* Input Container - Anchored to middle */}
-        <Flex flex={1} px="default" justify="center" style={{ zIndex: 1 }}>
+          {/* Input Container - Below question */}
           <Box
             borderRadius={radius.card}
             p="default"
             style={{
-              minHeight: 180,
+              height: inputBoxHeight,
               backgroundColor: "rgba(255, 255, 255, 0.6)",
             }}
           >
@@ -201,7 +154,6 @@ export const JournalingInput: React.FC<JournalingInputProps> = ({
                   lineHeight: 24,
                   color: colors.text.black,
                   textAlignVertical: "top",
-                  minHeight: 100,
                 }}
               />
               {/* Submit Button - Bottom right corner */}

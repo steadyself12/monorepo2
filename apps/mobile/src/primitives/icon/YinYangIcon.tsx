@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Yin Yang Icon
+ * steadyself Design System - Yin Yang Icon
  *
  * Custom yin-yang icon for benefit cards
  * Based on Vector-yinyang.svg

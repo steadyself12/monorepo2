@@ -75,6 +75,10 @@ export interface OnboardingFlowProps {
   onComplete?: () => void;
   /** Initial step (for testing/debugging) */
   initialStep?: OnboardingStep | LoginStep;
+  /** True if email verification just completed via deep link */
+  emailVerificationCompleted?: boolean;
+  /** Called after email verification navigation is handled */
+  onEmailVerificationHandled?: () => void;
 }
 
 // ============================================
@@ -83,6 +87,8 @@ export interface OnboardingFlowProps {
 export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
   onComplete,
   initialStep = "splash",
+  emailVerificationCompleted = false,
+  onEmailVerificationHandled,
 }) => {
   const [currentStep, setCurrentStep] = useState<
     OnboardingStep | LoginStep | AppStep
@@ -128,7 +134,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
     isLoading: authLoading,
   } = useAuth();
   const { profile, updateContext, updateConsent } = useUser();
-  const { progress: programProgress } = useProgram();
+  const { progress: programProgress, refetch: refetchProgress } = useProgram();
 
   // Track pending email for verification
   const [pendingEmail, setPendingEmail] = useState("");
@@ -153,6 +159,20 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
 
     return () => clearTimeout(timer);
   }, []);
+
+  // Handle email verification deep link - navigate to next screen when on emailVerification
+  useEffect(() => {
+    if (emailVerificationCompleted && currentStep === "emailVerification") {
+      if (__DEV__) {
+        console.log("[OnboardingFlow] Email verification completed via deep link - navigating to termsPrivacy");
+      }
+      navigateTo("termsPrivacy");
+      onEmailVerificationHandled?.();
+    } else if (emailVerificationCompleted) {
+      // Clear the flag if we're not on email verification screen (e.g., login flow)
+      onEmailVerificationHandled?.();
+    }
+  }, [emailVerificationCompleted, currentStep, onEmailVerificationHandled]);
 
   // Handle auth state changes
   useEffect(() => {
@@ -562,8 +582,12 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         break;
       case "settings":
       case "helpline":
+        navigateTo("home");
+        break;
       case "managingAnxiety":
       case "samsara":
+        // Refetch progress when returning from flows that may update it
+        refetchProgress();
         navigateTo("home");
         break;
       default:
@@ -733,6 +757,7 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             dayProgress={dayProgress}
             topicTitle="Managing Anxiety"
             topicSubtitle="Your journey to a calmer mind"
+            hasCompletedSamsaraSession={profile?.user_context?.hasCompletedSamsaraSession ?? false}
           />
         );
 

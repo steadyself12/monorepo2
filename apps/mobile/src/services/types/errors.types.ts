@@ -1,7 +1,7 @@
 /**
  * Error Types
  *
- * Centralized error handling for the SteadySelf app.
+ * Centralized error handling for the steadyself app.
  * Maps Supabase errors to user-friendly messages.
  */
 

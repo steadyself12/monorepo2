@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Blurred Logo Primitive
+ * steadyself Design System - Blurred Logo Primitive
  *
  * Uses React Native Skia to render the logo paths with a real Gaussian blur filter
  * This works on iOS, Android, and supports animations

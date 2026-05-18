@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Icons
+ * steadyself Design System - Icons
  *
  * Icon system using react-native-heroicons
  * All icons are 24x24 by default
@@ -12,6 +12,7 @@ import {
   Cog6ToothIcon as Cog6ToothOutline,
   ArrowRightIcon as ArrowRightOutline,
   ArrowLeftIcon as ArrowLeftOutline,
+  ArrowUpIcon as ArrowUpOutline,
   BellIcon as BellOutline,
   XMarkIcon as XMarkOutline,
   PaperAirplaneIcon as PaperAirplaneOutline,
@@ -395,6 +396,7 @@ export {
   Cog6ToothOutline as CogIcon,
   ArrowRightOutline as ArrowRightIcon,
   ArrowLeftOutline as ArrowLeftIcon,
+  ArrowUpOutline as ArrowUpIcon,
   BellOutline as BellIcon,
   XMarkOutline as XMarkIcon,
   PaperAirplaneOutline as PaperAirplaneIcon,

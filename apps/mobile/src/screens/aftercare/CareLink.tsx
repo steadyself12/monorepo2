@@ -14,7 +14,7 @@ import {
   Platform,
   TouchableOpacity,
 } from "react-native";
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
+import { GradientEllipse } from "../../components/GradientEllipse";
 import {
   Screen,
   HomeIndicator,
@@ -52,68 +52,6 @@ export interface CareLinkProps {
 // ============================================
 const DEFAULT_MESSAGE = `Hey, do you have some time to chat today? I've been using the steadyself app and would love to talk to someone about how I'm feeling.`;
 
-// ============================================
-// PURPLE GRADIENT ELLIPSE COMPONENT
-// ============================================
-const PurpleGradientEllipse: React.FC = () => {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        top: 100,
-        right: -150,
-        width: 400,
-        height: 600,
-        zIndex: 0,
-      }}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 400 600">
-        <Defs>
-          <RadialGradient
-            id="purpleGradientCareLink"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop
-              offset="0%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.4"
-            />
-            <Stop
-              offset="25%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.3"
-            />
-            <Stop
-              offset="50%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.15"
-            />
-            <Stop
-              offset="75%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.05"
-            />
-            <Stop
-              offset="100%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0"
-            />
-          </RadialGradient>
-        </Defs>
-        <Ellipse
-          cx="200"
-          cy="300"
-          rx="200"
-          ry="300"
-          fill="url(#purpleGradientCareLink)"
-        />
-      </Svg>
-    </View>
-  );
-};
 
 // ============================================
 // CARE LINK SCREEN
@@ -138,10 +76,13 @@ export const CareLink: React.FC<CareLinkProps> = ({
     try {
       const result = await Share.share({
         message: message,
-        title: "SteadySelf Care Link",
+        title: "steadyself Care Link",
       });
 
-      if (result.action === Share.sharedAction) {
+      // On iOS, sharedAction reliably means user completed sharing
+      // On Android, Share API doesn't tell us when sharing completes - it returns immediately
+      // So on Android, user should tap "Continue without sending" after sharing
+      if (Platform.OS === "ios" && result.action === Share.sharedAction) {
         onSendCareLink?.(message);
       }
     } catch (error) {
@@ -157,7 +98,12 @@ export const CareLink: React.FC<CareLinkProps> = ({
         keyboardVerticalOffset={0}
       >
         {/* Decorative Purple Gradient */}
-        <PurpleGradientEllipse />
+        <GradientEllipse
+          color="purple"
+          width={400}
+          height={600}
+          style={{ top: 100, right: -150, bottom: undefined, left: undefined, zIndex: 0 }}
+        />
 
         {/* Header with Progress */}
         <Row

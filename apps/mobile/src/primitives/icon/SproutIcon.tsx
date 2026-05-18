@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Sprout/Tulip Icon
+ * steadyself Design System - Sprout/Tulip Icon
  *
  * Custom tulip icon for benefit cards
  * Based on Vector-tulip.svg

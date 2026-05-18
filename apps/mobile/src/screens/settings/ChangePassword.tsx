@@ -5,7 +5,7 @@
  * Based on Figma design: node 92-1668
  */
 import React, { useState } from 'react';
-import { TextInput, KeyboardAvoidingView, Platform, TouchableOpacity, View } from 'react-native';
+import { TextInput, KeyboardAvoidingView, Platform, TouchableOpacity, View, ScrollView } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import {
   Screen,
@@ -180,7 +180,12 @@ export const ChangePassword: React.FC<ChangePasswordProps> = ({
         style={{ flex: 1 }}
       >
         {/* Header */}
-        <Row align="center" justify="space-between" px="default" py="xxs">
+        <Row
+          align="center"
+          justify="space-between"
+          px="default"
+          py="xxs"
+        >
           <IconButton
             icon={<ArrowLeftIcon />}
             variant="ghost"
@@ -195,7 +200,12 @@ export const ChangePassword: React.FC<ChangePasswordProps> = ({
         </Row>
 
         {/* Content */}
-        <Flex flex={1} px="default" pt="xl">
+        <ScrollView
+          style={{ flex: 1 }}
+          contentContainerStyle={{ paddingHorizontal: spacing.default, paddingTop: spacing.xl }}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+        >
           <Flex gap={32}>
             {/* Current Password */}
             <PasswordInput
@@ -218,7 +228,7 @@ export const ChangePassword: React.FC<ChangePasswordProps> = ({
               onChangeText={setConfirmPassword}
             />
           </Flex>
-        </Flex>
+        </ScrollView>
 
         {/* Change Password Button */}
         <Box px="default" pt="default">

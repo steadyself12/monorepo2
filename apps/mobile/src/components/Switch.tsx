@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Switch
+ * steadyself Design System - Switch
  *
  * Toggle switch component for binary on/off states
  * Based on Figma design specifications

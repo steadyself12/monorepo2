@@ -2,8 +2,10 @@
  * useProgram Hook
  *
  * React hook for 33-day program progress.
+ * Automatically refreshes when app comes to foreground to check day progression.
  */
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { AppState, AppStateStatus } from 'react-native';
 import { api, ProgramProgress } from '../api';
 import { AppError } from '../types/errors.types';
 import { authService } from '../auth/authService';
@@ -46,6 +48,32 @@ export function useProgram(): UseProgramReturn {
 
   useEffect(() => {
     fetchProgress();
+  }, [fetchProgress]);
+
+  // Refresh progress when app comes back to foreground
+  // This ensures day progression is checked after midnight crossings
+  const appStateRef = useRef<AppStateStatus>(AppState.currentState);
+
+  useEffect(() => {
+    const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      // App came to foreground from background/inactive
+      if (
+        appStateRef.current.match(/inactive|background/) &&
+        nextAppState === 'active'
+      ) {
+        if (__DEV__) {
+          console.log('[useProgram] App came to foreground, refreshing progress');
+        }
+        fetchProgress();
+      }
+      appStateRef.current = nextAppState;
+    };
+
+    const subscription = AppState.addEventListener('change', handleAppStateChange);
+
+    return () => {
+      subscription.remove();
+    };
   }, [fetchProgress]);
 
   const startProgram = useCallback(async () => {

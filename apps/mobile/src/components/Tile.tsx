@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Tile
+ * steadyself Design System - Tile
  *
  * Selectable tile component for choices/options
  * Based on Figma design specifications

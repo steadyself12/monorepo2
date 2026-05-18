@@ -6,8 +6,8 @@
  *
  * Setup:
  * 1. Create two projects in Amplitude:
- *    - SteadySelf DEV (for development + TestFlight)
- *    - SteadySelf PROD (for App Store / Play Store)
+ *    - steadyself DEV (for development + TestFlight)
+ *    - steadyself PROD (for App Store / Play Store)
  * 2. Add API keys to .env and eas.json
  */
 import * as amplitude from "@amplitude/analytics-react-native";
@@ -30,6 +30,7 @@ export type AmplitudeEvent =
   | "Auth_PasswordReset_Requested"
   | "Auth_EmailVerification_Sent"
   | "Auth_EmailVerification_Completed"
+  | "account_created"
 
   // ── ONBOARDING ──
   | "Onboarding_Started"
@@ -39,9 +40,17 @@ export type AmplitudeEvent =
   | "Onboarding_Skipped"
   | "Onboarding_PermissionGranted"
   | "Onboarding_PermissionDenied"
+  | "mobile_onboarding_terms_and_conditions_accepted"
+  | "mobile_onboarding_what_brings_you_here"
+  | "mobile_onboarding_help_you_steady_continue"
+  | "mobile_onboarding_pricing_plan_clicked"
+  | "mobile_onboarding_mic_access"
+  | "mobile_onboarding_notifications_access"
 
   // ── NAVIGATION ──
   | "Screen_Viewed"
+  | "mobile_top_nav_item_clicked"
+  | "mobile_side_menu_item_clicked"
 
   // ── SAMSARA (Voice AI) ──
   | "Samsara_SessionStarted"
@@ -49,6 +58,7 @@ export type AmplitudeEvent =
   | "Samsara_SessionFailed"
   | "Samsara_SwitchedToText"
   | "Samsara_MessageSent"
+  | "mobile_samsara_chat_started"
 
   // ── MANAGING ANXIETY (33-Day Program) ──
   | "Program_DayStarted"
@@ -56,6 +66,14 @@ export type AmplitudeEvent =
   | "Program_ExerciseStarted"
   | "Program_ExerciseCompleted"
   | "Program_ExerciseSkipped"
+  | "mobile_managing_anxiety_screen_opened"
+  | "mobile_micro_journaling_started"
+  | "mobile_micro_journaling_send_message"
+  | "mobile_breathing_exercises_started"
+  | "mobile_breathing_exercises_session_complete"
+  | "mobile_guided_meditation_started"
+  | "mobile_reframe_and_refocus_started"
+  | "mobile_all_exercises_complete"
 
   // ── BREATHING ──
   | "Breathing_Started"
@@ -83,6 +101,7 @@ export type AmplitudeEvent =
   | "Aftercare_FeelingRated"
   | "Aftercare_CareLinkSent"
   | "Aftercare_QuoteViewed"
+  | "mobile_quote_of_the_day_action_taken"
 
   // ── SETTINGS ──
   | "Settings_NotificationToggled"
@@ -90,6 +109,8 @@ export type AmplitudeEvent =
   | "Settings_PasswordChanged"
   | "Settings_AccountDeleted"
   | "Settings_FeedbackSent"
+  | "mobile_give_feedback_clicked"
+  | "mobile_log_out_clicked"
 
   // ── SUBSCRIPTION ──
   | "Subscription_Viewed"
@@ -158,10 +179,9 @@ export function initializeAmplitude(): void {
 export function identifyUser(
   userId: string,
   traits?: {
-    email?: string;
+    // Note: email and displayName intentionally excluded for GDPR/privacy compliance
     createdAt?: string;
     plan?: string;
-    displayName?: string;
   }
 ): void {
   if (!isInitialized) return;
@@ -170,10 +190,8 @@ export function identifyUser(
 
   if (traits) {
     const identify = new amplitude.Identify();
-    if (traits.email) identify.set("email", traits.email);
     if (traits.createdAt) identify.set("created_at", traits.createdAt);
     if (traits.plan) identify.set("plan", traits.plan);
-    if (traits.displayName) identify.set("display_name", traits.displayName);
     amplitude.identify(identify);
   }
 
@@ -197,7 +215,7 @@ export function resetUser(): void {
 
 export function track(
   event: AmplitudeEvent,
-  properties?: Record<string, string | number | boolean | null | undefined>
+  properties?: Record<string, string | number | boolean | string[] | null | undefined>
 ): void {
   if (__DEV__) {
     console.log("[Amplitude]", event, properties ?? {});

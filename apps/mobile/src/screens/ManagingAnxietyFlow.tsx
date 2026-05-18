@@ -126,6 +126,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   }, []);
 
   // Load completed exercises from backend when day changes
+  // Also ensures completeDay() is called if all 4 exercises are done but day wasn't marked complete
   useEffect(() => {
     // Skip if we've already loaded for this exact day or currently loading
     if (loadedDayRef.current === currentDay || isLoadingRef.current) return;
@@ -136,13 +137,14 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     const loadCompletedExercises = async () => {
       try {
         const completed = await getCompletedForDay(currentDay);
+        const completedSet = new Set(completed);
 
         // Only update state after we have data (prevents flicker)
         loadedDayRef.current = currentDay;
 
         if (previousDay !== null && previousDay !== currentDay) {
           // Day actually changed - start fresh with DB data for new day
-          setCompletedExercises(new Set(completed));
+          setCompletedExercises(completedSet);
           // Reset reframe items for new day
           setReframeItems({
             see: [],
@@ -158,6 +160,20 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
             completed.forEach((type) => merged.add(type));
             return merged;
           });
+        }
+
+        // CRITICAL FIX: If all 4 exercises are done but day not marked complete, fix it now
+        // This handles the case where completeDay() failed or app closed before it completed
+        if (completedSet.size >= 4 && progress?.currentDay === currentDay) {
+          const completedDays = progress?.completedDays || [];
+          const isDayAlreadyComplete = completedDays.includes(currentDay);
+
+          if (!isDayAlreadyComplete) {
+            if (__DEV__) {
+              console.log(`[ManagingAnxiety] All 4 exercises done for day ${currentDay} but not marked complete - fixing...`);
+            }
+            await completeDay(currentDay);
+          }
         }
       } catch (error) {
         if (__DEV__)
@@ -175,7 +191,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
       }
     };
     loadCompletedExercises();
-  }, [currentDay, getCompletedForDay]);
+  }, [currentDay, getCompletedForDay, progress, completeDay]);
 
   // State for reframe flow - stores items collected during exercise
   const [reframeItems, setReframeItems] = useState<
@@ -216,21 +232,57 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     // If all 4 exercises for the day are done, mark day as complete
     if (newCompletedExercises.size >= 4 && progress?.currentDay) {
       track("Program_DayCompleted", { day: currentDay });
+      track("mobile_all_exercises_complete");
       await completeDay(progress.currentDay).catch(
         (err) => __DEV__ && console.error(err),
       );
     }
   };
 
+  // Map exercise types to session names for completion events
+  const EXERCISE_SESSION_NAMES: Record<string, string> = {
+    breathing: "breathing_exercises",
+    journaling: "micro_journaling",
+    meditation: "guided_meditation",
+    reframe: "reframe_and_refocus",
+  };
+
+  // Track exercise completion with session complete event
+  const trackExerciseSessionComplete = (
+    exerciseType: "breathing" | "journaling" | "meditation" | "reframe",
+    clickedItem: "go_to_next_exercise" | "back_to_todays_plan",
+  ) => {
+    track("mobile_breathing_exercises_session_complete", {
+      session: EXERCISE_SESSION_NAMES[exerciseType],
+      clicked_item: clickedItem,
+    });
+  };
+
   // Start tracking when exercise begins
   const handleExerciseStart = async (
     exerciseType: "breathing" | "journaling" | "meditation" | "reframe",
   ) => {
-    // Track exercise started in Amplitude
+    // Track exercise started in Amplitude (legacy event)
     track("Program_ExerciseStarted", {
       exercise_type: exerciseType,
       day: currentDay,
     });
+
+    // Track new exercise-specific event
+    switch (exerciseType) {
+      case "breathing":
+        track("mobile_breathing_exercises_started");
+        break;
+      case "journaling":
+        track("mobile_micro_journaling_started");
+        break;
+      case "meditation":
+        track("mobile_guided_meditation_started");
+        break;
+      case "reframe":
+        track("mobile_reframe_and_refocus_started");
+        break;
+    }
 
     await startActivity({
       activityType: exerciseType,
@@ -346,6 +398,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                 hold1: breathingConfig?.hold1 || 4,
                 hold2: breathingConfig?.hold2 || 4,
               });
+              trackExerciseSessionComplete("breathing", "go_to_next_exercise");
               setCurrentScreen("home");
             }}
             onBackToPlan={() => {
@@ -353,6 +406,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                 cycles: breathingConfig?.cycles || 4,
                 pattern: breathingConfig?.pattern || "box",
               });
+              trackExerciseSessionComplete("breathing", "back_to_todays_plan");
               setCurrentScreen("home");
             }}
           />
@@ -442,6 +496,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                 wordCount: journalingText.split(/\s+/).length,
                 journalEntryId: journalEntryId,
               });
+              trackExerciseSessionComplete("journaling", "back_to_todays_plan");
               setJournalingText("");
               setJournalEntryId(null);
               setIsEditingJournal(false);
@@ -452,6 +507,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                 wordCount: journalingText.split(/\s+/).length,
                 journalEntryId: journalEntryId,
               });
+              trackExerciseSessionComplete("journaling", "go_to_next_exercise");
               setJournalingText("");
               setJournalEntryId(null);
               setIsEditingJournal(false);
@@ -504,6 +560,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                 title: meditationExercise?.title,
                 durationMinutes: meditationExercise?.duration_minutes || 5,
               });
+              trackExerciseSessionComplete("meditation", "go_to_next_exercise");
               setCurrentScreen("home");
             }}
             onBackToPlan={() => {
@@ -514,6 +571,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                   "breath_focus",
                 durationMinutes: meditationExercise?.duration_minutes || 5,
               });
+              trackExerciseSessionComplete("meditation", "back_to_todays_plan");
               setCurrentScreen("home");
             }}
           />
@@ -541,11 +599,13 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
             onNextExercise={(items) => {
               setReframeItems(items);
               handleExerciseComplete("reframe", { groundingItems: items });
+              trackExerciseSessionComplete("reframe", "go_to_next_exercise");
               setCurrentScreen("home");
             }}
             onBackToPlan={(items) => {
               setReframeItems(items);
               handleExerciseComplete("reframe", { groundingItems: items });
+              trackExerciseSessionComplete("reframe", "back_to_todays_plan");
               setCurrentScreen("home");
             }}
           />

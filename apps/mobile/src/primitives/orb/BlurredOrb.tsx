@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Blurred Orb Component
+ * steadyself Design System - Blurred Orb Component
  *
  * Soft blurred orb WITHOUT grain texture.
  * Used as background element (e.g., in text chat).
@@ -45,11 +45,11 @@ const sizeConfig: Record<BlurredOrbSize, number> = {
 const SkiaBlurredOrb: React.FC<{
   size: number;
 }> = React.memo(({ size }) => {
-  // Use the size directly - no need for larger canvas since we're just doing blur
-  const canvasSize = size;
+  // Use larger canvas to allow blur to fade out without hard edges
+  const canvasSize = size * 1.4;
   const center = canvasSize / 2;
 
-  // Orb dimensions
+  // Orb dimensions (based on original size, not canvas size)
   const orbRadius = size * 0.35;
   const glowBlur = size * 0.12;
 
@@ -58,8 +58,25 @@ const SkiaBlurredOrb: React.FC<{
       style={{
         width: canvasSize,
         height: canvasSize,
+        // Center the larger canvas over the original size area
+        marginLeft: -(canvasSize - size) / 2,
+        marginTop: -(canvasSize - size) / 2,
       }}
     >
+      {/* LAYER 0: Outermost fade - very soft edge fade */}
+      <Circle cx={center} cy={center} r={orbRadius * 2}>
+        <LinearGradient
+          start={vec(center, center - orbRadius * 2)}
+          end={vec(center, center + orbRadius * 2)}
+          colors={[
+            "rgba(73, 163, 255, 0.08)",
+            "rgba(163, 141, 242, 0.05)",
+            "rgba(163, 141, 242, 0)",
+          ]}
+        />
+        <BlurMask blur={glowBlur * 3} style="normal" />
+      </Circle>
+
       {/* LAYER 1: Outer soft glow */}
       <Circle cx={center} cy={center} r={orbRadius * 1.3}>
         <LinearGradient

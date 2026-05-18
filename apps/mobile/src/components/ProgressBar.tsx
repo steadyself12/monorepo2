@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - ProgressBar
+ * steadyself Design System - ProgressBar
  *
  * Progress bar for multi-step linear processes
  * Based on Figma design specifications

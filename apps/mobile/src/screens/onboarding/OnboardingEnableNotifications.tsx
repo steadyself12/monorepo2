@@ -34,6 +34,7 @@ import {
   requestPermissions,
   scheduleNotifications,
 } from "../../services/notifications";
+import { track } from "../../../lib/amplitude";
 
 // ============================================
 // TYPES
@@ -212,6 +213,7 @@ export const OnboardingEnableNotifications: React.FC<
           groundingPrompts: true,
           mySteadyPlan: true,
         });
+        track("mobile_onboarding_notifications_access", { clicked_item: "allow_notifications" });
         onAllow?.();
       } else {
         // Permission denied - offer to open settings
@@ -222,12 +224,16 @@ export const OnboardingEnableNotifications: React.FC<
             {
               text: "Maybe Later",
               style: "cancel",
-              onPress: () => onMaybeLater?.(),
+              onPress: () => {
+                track("mobile_onboarding_notifications_access", { clicked_item: "maybe_later" });
+                onMaybeLater?.();
+              },
             },
             {
               text: "Open Settings",
               onPress: async () => {
                 await openNotificationSettings();
+                track("mobile_onboarding_notifications_access", { clicked_item: "allow_notifications" });
                 onAllow?.();
               },
             },
@@ -240,7 +246,10 @@ export const OnboardingEnableNotifications: React.FC<
       Alert.alert(
         "Something went wrong",
         "We couldn't enable notifications. You can enable them later in Settings.",
-        [{ text: "OK", onPress: () => onMaybeLater?.() }],
+        [{ text: "OK", onPress: () => {
+          track("mobile_onboarding_notifications_access", { clicked_item: "maybe_later" });
+          onMaybeLater?.();
+        }}],
       );
     } finally {
       setIsRequesting(false);
@@ -329,7 +338,10 @@ export const OnboardingEnableNotifications: React.FC<
           }}
         />
         <TouchableOpacity
-          onPress={onMaybeLater}
+          onPress={() => {
+            track("mobile_onboarding_notifications_access", { clicked_item: "maybe_later" });
+            onMaybeLater?.();
+          }}
           style={styles.maybeLaterButton}
         >
           <Typography

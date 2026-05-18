@@ -1,7 +1,7 @@
 /**
  * Observability Service
  *
- * Centralized observability for the SteadySelf app.
+ * Centralized observability for the steadyself app.
  * Handles logging, analytics, performance metrics, and crash reporting.
  * Sends data to Supabase AND Amplitude.
  */

@@ -7,14 +7,9 @@
 import React, { useRef } from "react";
 import { Text, View, Share, Alert, Platform } from "react-native";
 import { captureRef } from "react-native-view-shot";
-import * as FileSystem from "expo-file-system";
-import Svg, {
-  Defs,
-  RadialGradient,
-  Stop,
-  Ellipse,
-  Path,
-} from "react-native-svg";
+import * as FileSystem from "expo-file-system/legacy";
+import Svg, { Path } from "react-native-svg";
+import { GradientEllipse } from "../../components/GradientEllipse";
 import {
   Screen,
   HomeIndicator,
@@ -60,68 +55,6 @@ const QuoteMark: React.FC<QuoteMarkProps> = ({
   );
 };
 
-// ============================================
-// PURPLE GRADIENT ELLIPSE COMPONENT
-// ============================================
-const PurpleGradientEllipse: React.FC = () => {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        top: -50,
-        left: -100,
-        width: 300,
-        height: 300,
-        zIndex: 0,
-      }}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 300 300">
-        <Defs>
-          <RadialGradient
-            id="purpleGradientQuote"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop
-              offset="0%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.35"
-            />
-            <Stop
-              offset="25%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.25"
-            />
-            <Stop
-              offset="50%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.15"
-            />
-            <Stop
-              offset="75%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0.06"
-            />
-            <Stop
-              offset="100%"
-              stopColor={colors.accent.purple}
-              stopOpacity="0"
-            />
-          </RadialGradient>
-        </Defs>
-        <Ellipse
-          cx="150"
-          cy="150"
-          rx="150"
-          ry="150"
-          fill="url(#purpleGradientQuote)"
-        />
-      </Svg>
-    </View>
-  );
-};
 
 // ============================================
 // TYPES
@@ -133,6 +66,8 @@ export interface QuoteScreenProps {
   onClose?: () => void;
   /** Called when user wants to start today's session */
   onStartSession?: () => void;
+  /** Called when user shares the quote */
+  onShare?: () => void;
   /** Quote text */
   quote?: string;
   /** Word to highlight in the quote */
@@ -148,6 +83,7 @@ export const QuoteScreen: React.FC<QuoteScreenProps> = ({
   onBack,
   onClose,
   onStartSession,
+  onShare,
   quote = "It's easy to miss the quiet good things. Today you noticed them",
   highlight = "you",
   userName = "Kailash Sarma",
@@ -156,6 +92,9 @@ export const QuoteScreen: React.FC<QuoteScreenProps> = ({
 
   // Share the quote card as an image
   const handleShare = async () => {
+    // Track share action
+    onShare?.();
+
     try {
       if (!viewShotRef.current) {
         // Fallback to text share
@@ -322,7 +261,11 @@ export const QuoteScreen: React.FC<QuoteScreenProps> = ({
           <View style={{ backgroundColor: "#080808" }}>
             <Box p="lg">
               {/* Decorative gradient */}
-              <PurpleGradientEllipse />
+              <GradientEllipse
+                color="purple"
+                size={300}
+                style={{ top: -50, left: -100, bottom: undefined, right: undefined, zIndex: 0 }}
+              />
 
               {/* Opening quote mark */}
               <Box mb="md" style={{ zIndex: 1 }}>

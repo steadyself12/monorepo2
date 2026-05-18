@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Badge
+ * steadyself Design System - Badge
  *
  * Badge component with outlined and tinted variants
  * Based on Figma design specifications

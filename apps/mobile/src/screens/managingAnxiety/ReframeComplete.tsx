@@ -5,8 +5,7 @@
  * Based on Figma design: node 50-5239
  */
 import React from "react";
-import { View } from "react-native";
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
+import { GradientEllipse } from "../../components/GradientEllipse";
 import {
   Screen,
   HomeIndicator,
@@ -36,47 +35,6 @@ export interface ReframeCompleteProps {
   onBackToPlan?: () => void;
 }
 
-// ============================================
-// BEIGE GRADIENT ELLIPSE COMPONENT
-// ============================================
-const BeigeGradientEllipse: React.FC = () => {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        bottom: -50,
-        right: -50,
-        width: 300,
-        height: 300,
-      }}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 300 300">
-        <Defs>
-          <RadialGradient
-            id="beigeGradientComplete"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop offset="0%" stopColor="#F2E4BB" stopOpacity="0.3" />
-            <Stop offset="25%" stopColor="#F2E4BB" stopOpacity="0.2" />
-            <Stop offset="50%" stopColor="#F2E4BB" stopOpacity="0.12" />
-            <Stop offset="75%" stopColor="#F2E4BB" stopOpacity="0.05" />
-            <Stop offset="100%" stopColor="#F2E4BB" stopOpacity="0" />
-          </RadialGradient>
-        </Defs>
-        <Ellipse
-          cx="150"
-          cy="150"
-          rx="150"
-          ry="150"
-          fill="url(#beigeGradientComplete)"
-        />
-      </Svg>
-    </View>
-  );
-};
 
 // ============================================
 // REFRAME COMPLETE SCREEN
@@ -126,7 +84,7 @@ export const ReframeComplete: React.FC<ReframeCompleteProps> = ({
           </Flex>
 
           {/* Decorative Beige Gradient */}
-          <BeigeGradientEllipse />
+          <GradientEllipse color="beige" size={300} style={{ bottom: -50, right: -50 }} />
         </Box>
       </Flex>
 

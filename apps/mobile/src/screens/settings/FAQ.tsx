@@ -101,7 +101,7 @@ const defaultFAQItems: FAQItem[] = [
       "The 33-day program is designed to build skills progressively. Each day builds on the previous one, creating lasting habits and deeper understanding. Skipping ahead might mean missing foundational techniques that support later exercises.",
   },
   {
-    question: 'Does SteadySelf work offline?',
+    question: 'Does steadyself work offline?',
     answer:
       "Yes! Most features work offline. Your journal entries, breathing exercises, and meditation timers are available without an internet connection. Some features like syncing and audio content may require connectivity.",
   },
@@ -126,14 +126,14 @@ const defaultFAQItems: FAQItem[] = [
       "No. Crisis sessions with Samsara are not recorded or stored. We prioritize your privacy and safety during vulnerable moments. Once a session ends, the conversation content is not retained.",
   },
   {
-    question: 'Can I use SteadySelf while wearing headphones?',
+    question: 'Can I use steadyself while wearing headphones?',
     answer:
-      "Yes, SteadySelf works great with headphones! In fact, we recommend using headphones for meditation and breathing exercises for an immersive experience.",
+      "Yes, steadyself works great with headphones! In fact, we recommend using headphones for meditation and breathing exercises for an immersive experience.",
   },
   {
-    question: 'Does SteadySelf replace therapy?',
+    question: 'Does steadyself replace therapy?',
     answer:
-      "No. SteadySelf is a supportive tool designed to complement professional mental health care, not replace it. If you're experiencing severe symptoms, please reach out to a licensed mental health professional.",
+      "No. steadyself is a supportive tool designed to complement professional mental health care, not replace it. If you're experiencing severe symptoms, please reach out to a licensed mental health professional.",
   },
 ];
 
@@ -154,7 +154,12 @@ export const FAQ: React.FC<FAQProps> = ({
   return (
     <Screen>
       {/* Header */}
-      <Row align="center" justify="space-between" px="default" py="xxs">
+      <Row
+        align="center"
+        justify="space-between"
+        px="default"
+        py="xxs"
+      >
         <IconButton
           icon={<ArrowLeftIcon />}
           variant="ghost"

@@ -24,14 +24,13 @@ import Animated, {
   withTiming,
   Easing,
 } from "react-native-reanimated";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { BlurView } from "expo-blur";
 import {
   Row,
   Flex,
   Center,
   Typography,
-  HomeIndicator,
   BlurredOrb,
   Logo,
   colors,
@@ -94,6 +93,8 @@ const PulsatingLogo: React.FC<{ size?: "sm" | "md" | "lg" }> = ({
 // TYPES
 // ============================================
 export interface SamsaraTextInputProps {
+  /** Episode ID for tracking this session */
+  episodeId?: string;
   /** Called when close button is pressed */
   onClose?: () => void;
   /** Called when help button is pressed */
@@ -153,6 +154,7 @@ const MessageBubble: React.FC<{ message: SamsaraMessage }> = ({ message }) => {
 // SAMSARA TEXT INPUT SCREEN
 // ============================================
 export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
+  episodeId,
   onClose,
   onHelp,
   onMessageTap,
@@ -162,6 +164,7 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
   const inputRef = useRef<TextInput>(null);
   const scrollViewRef = useRef<ScrollView>(null);
   const hasStartedRef = useRef(false);
+  const insets = useSafeAreaInsets();
 
   const {
     state,
@@ -169,7 +172,7 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
     sendMessage,
     resetConversation,
     isSessionComplete,
-  } = useSamsaraText();
+  } = useSamsaraText({ episodeId });
   const { messages, isTyping } = state;
 
   // Auto-transition to aftercare when session completes
@@ -187,7 +190,9 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
   useEffect(() => {
     if (!hasStartedRef.current) {
       hasStartedRef.current = true;
-      startSession();
+      startSession().catch((err) => {
+        if (__DEV__) console.error("[SamsaraTextInput] Failed to start session:", err);
+      });
     }
   }, [startSession]);
 
@@ -202,6 +207,13 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
 
   const handleInputPress = () => {
     inputRef.current?.focus();
+  };
+
+  const handleInputFocus = () => {
+    // Scroll to bottom when input is focused (ensures input is visible above keyboard)
+    setTimeout(() => {
+      scrollViewRef.current?.scrollToEnd({ animated: true });
+    }, 100);
   };
 
   const handleSend = async () => {
@@ -223,8 +235,8 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
   return (
     <KeyboardAvoidingView
       style={styles.container}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
-      keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
+      behavior={Platform.OS === "ios" ? "padding" : "height"}
+      keyboardVerticalOffset={0}
     >
       <StatusBar
         barStyle="light-content"
@@ -307,7 +319,13 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
         </ScrollView>
 
         {/* Input Field */}
-        <Pressable style={styles.inputContainer} onPress={handleInputPress}>
+        <Pressable
+          style={[
+            styles.inputContainer,
+            { marginBottom: Math.max(spacing.default, insets.bottom + spacing.xs) },
+          ]}
+          onPress={handleInputPress}
+        >
           <TextInput
             ref={inputRef}
             style={styles.textInput}
@@ -316,6 +334,7 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
             value={message}
             onChangeText={setMessage}
             onSubmitEditing={handleSend}
+            onFocus={handleInputFocus}
             blurOnSubmit={false}
             multiline={true}
             editable={!isTyping}
@@ -331,8 +350,6 @@ export const SamsaraTextInput: React.FC<SamsaraTextInputProps> = ({
             <PaperAirplaneIcon size={24} color={colors.text.black} />
           </TouchableOpacity>
         </Pressable>
-
-        <HomeIndicator />
       </Flex>
     </KeyboardAvoidingView>
   );
@@ -367,14 +384,14 @@ const styles = StyleSheet.create({
     fontWeight: "600",
   },
   titleContainer: {
-    marginBottom: spacing.xl,
+    paddingTop: 90, // Space below absolute-positioned header
+    marginBottom: spacing.md,
   },
   conversationContainer: {
     zIndex: 1,
   },
   scrollContent: {
     flexGrow: 1,
-    paddingTop: 90, // Space for close button - will be adjusted by safe area
     paddingHorizontal: spacing.default,
     paddingBottom: spacing.default,
   },
@@ -454,10 +471,10 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.xs,
     gap: spacing.md,
     marginHorizontal: spacing.default,
-    marginBottom: spacing.sm,
     marginTop: spacing.sm,
     minHeight: 64,
     maxHeight: 140,
+    // marginBottom set dynamically based on safe area insets
   },
   textInput: {
     flex: 1,

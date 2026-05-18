@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Typography Component
+ * steadyself Design System - Typography Component
  *
  * A primitive component for rendering text with design system typography.
  * Usage: <Typography variant="h1" color="primary">Hello</Typography>

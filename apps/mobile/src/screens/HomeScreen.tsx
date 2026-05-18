@@ -15,6 +15,7 @@ import {
   Typography,
   CogIcon,
   ArrowRightIcon,
+  ArrowUpIcon,
   colors,
   spacing,
   LifebuoyIcon,
@@ -25,7 +26,8 @@ import {
   screen,
 } from "../primitives";
 import { IconButton } from "../components/IconButton";
-import { TouchableOpacity, StyleSheet } from "react-native";
+import { TouchableOpacity, StyleSheet, Text } from "react-native";
+import { track } from "../../lib/amplitude";
 
 // ============================================
 // TYPES
@@ -45,6 +47,8 @@ export interface HomeScreenProps {
   topicTitle?: string;
   /** Topic subtitle */
   topicSubtitle?: string;
+  /** Hide the "Tap to talk" hint after first session */
+  hasCompletedSamsaraSession?: boolean;
 }
 
 // ============================================
@@ -58,10 +62,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   dayProgress = "Day 5 of 33",
   topicTitle = "Insert today's topic",
   topicSubtitle = "A four-step cycle",
+  hasCompletedSamsaraSession = false,
 }) => {
   // Responsive sizing
   const orbSize = getResponsiveOrbSize();
   const orbBottomPadding = scaleVertical(60, 0.5, 1.5); // Scales with height but bounded
+
+  const handleSettingsPress = () => {
+    track("mobile_top_nav_item_clicked", { clicked_item: "side_menu" });
+    onSettings?.();
+  };
+
+  const handleHelpPress = () => {
+    track("mobile_top_nav_item_clicked", { clicked_item: "hotline" });
+    onHelp?.();
+  };
+
+  const handleSamsaraPress = () => {
+    track("mobile_samsara_chat_started");
+    onSamsara?.();
+  };
+
+  const handleDailyTopicPress = () => {
+    track("mobile_managing_anxiety_screen_opened");
+    onDailyTopic?.();
+  };
 
   return (
     <Screen>
@@ -71,7 +96,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           icon={<CogIcon color={colors.text.tertiary} />}
           variant="ghost"
           size="medium"
-          onPress={onSettings}
+          onPress={handleSettingsPress}
           accessibilityLabel="Settings"
           style={{ transform: [{ rotate: "90deg" }] }}
         />
@@ -79,7 +104,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           icon={<LifebuoyIcon color={colors.text.tertiary} />}
           variant="ghost"
           size="medium"
-          onPress={onHelp}
+          onPress={handleHelpPress}
           accessibilityLabel="Help"
         />
       </Flex>
@@ -100,16 +125,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         <View
           style={{
             flex: 1,
-            justifyContent: "center",
+            justifyContent: "flex-start",
             alignItems: "center",
-            paddingTop: 24,
-            paddingBottom: orbBottomPadding,
+            marginTop: -16,
             marginHorizontal: -spacing.default, // Counteract parent px="default" padding for true centering
           }}
           pointerEvents="box-none"
         >
           <TouchableOpacity
-            onPress={() => onSamsara?.()}
+            onPress={handleSamsaraPress}
             activeOpacity={0.8}
             style={{
               width: orbSize,
@@ -123,10 +147,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <SamsaraOrb variant="animated" size={orbSize} />
             </View>
           </TouchableOpacity>
-        </View>
 
-        {/* Daily Topic Card with Purple Gradient */}
-        <TouchableOpacity onPress={onDailyTopic} activeOpacity={0.8}>
+          {/* Tap hint - only shown until user completes first session */}
+          {!hasCompletedSamsaraSession && (
+            <View style={styles.tapHintContainer}>
+              <ArrowUpIcon size={14} color={colors.text.tertiary} />
+              <Typography
+                variant="body-sm"
+                style={styles.tapHintText}
+              >
+                Tap to talk to samsara
+              </Typography>
+            </View>
+          )}
+        </View>
+      </Flex>
+
+      {/* Daily Topic Card with Purple Gradient - Outside main flex for bottom positioning */}
+      <View style={{ paddingHorizontal: spacing.default, marginBottom: -20 }}>
+        <TouchableOpacity onPress={handleDailyTopicPress} activeOpacity={0.8}>
           <Box
             bg={colors.tints.purple08}
             borderRadius={32}
@@ -208,7 +247,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   icon={<ArrowRightIcon />}
                   variant="ghost"
                   size="medium"
-                  onPress={onDailyTopic}
+                  onPress={handleDailyTopicPress}
                   accessibilityLabel="View topic"
                 />
               </Flex>
@@ -223,11 +262,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </Flex>
           </Box>
         </TouchableOpacity>
-      </Flex>
+      </View>
 
       <HomeIndicator />
     </Screen>
   );
 };
+
+// ============================================
+// STYLES
+// ============================================
+const styles = StyleSheet.create({
+  tapHintContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    marginTop: -16, // Pull up closer to orb
+    marginBottom: 16, // Space above the card
+    gap: 4,
+  },
+  tapHintText: {
+    color: colors.text.tertiary,
+    fontStyle: "italic",
+    fontSize: 13,
+  },
+});
 
 export default HomeScreen;

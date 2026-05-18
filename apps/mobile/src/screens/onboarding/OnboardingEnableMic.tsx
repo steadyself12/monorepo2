@@ -21,6 +21,7 @@ import { IconButton } from "../../components/IconButton";
 import { ProgressBar } from "../../components/ProgressBar";
 import { Button } from "../../components/Button";
 import { TouchableOpacity } from "react-native";
+import { track } from "../../../lib/amplitude";
 
 // ============================================
 // PERMISSION REQUEST HELPER
@@ -82,8 +83,14 @@ export const OnboardingEnableMic: React.FC<OnboardingEnableMicProps> = ({
 }) => {
   const handleEnable = async () => {
     const granted = await requestMicPermission();
+    track("mobile_onboarding_mic_access", { clicked_item: "enable" });
     // Continue regardless of result - user can enable later
     onEnable?.();
+  };
+
+  const handleSkip = () => {
+    track("mobile_onboarding_mic_access", { clicked_item: "skip" });
+    onSkip?.();
   };
 
   return (
@@ -139,7 +146,7 @@ export const OnboardingEnableMic: React.FC<OnboardingEnableMicProps> = ({
               color: colors.product.black,
             }}
           />
-          <TouchableOpacity onPress={onSkip}>
+          <TouchableOpacity onPress={handleSkip}>
             <Typography variant="body" align="center" color="primary">
               Skip
             </Typography>

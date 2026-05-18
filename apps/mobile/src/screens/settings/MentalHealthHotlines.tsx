@@ -136,7 +136,12 @@ export const MentalHealthHotlines: React.FC<MentalHealthHotlinesProps> = ({
   return (
     <Screen>
       {/* Header */}
-      <Row align="center" justify="space-between" px="default" py="xxs">
+      <Row
+        align="center"
+        justify="space-between"
+        px="default"
+        py="xxs"
+      >
         <IconButton
           icon={<ArrowLeftIcon />}
           variant="ghost"

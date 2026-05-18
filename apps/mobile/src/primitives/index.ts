@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Primitives
+ * steadyself Design System - Primitives
  *
  * Core design tokens and primitive components
  */

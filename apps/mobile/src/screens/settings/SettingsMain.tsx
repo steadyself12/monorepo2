@@ -6,6 +6,7 @@
  */
 import React from "react";
 import { TouchableOpacity, View, ScrollView, Linking } from "react-native";
+import { track } from "../../../lib/amplitude";
 import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg"; // Used by ProfileCard
 import {
   Screen,
@@ -71,7 +72,8 @@ interface ProfileCardProps {
 // ============================================
 const FeedbackCard: React.FC = () => {
   const handleFeedback = () => {
-    Linking.openURL("mailto:hello@steadyself.ai?subject=SteadySelf%20Feedback");
+    track("mobile_give_feedback_clicked");
+    Linking.openURL("mailto:hello@steadyself.ai?subject=steadyself%20Feedback");
   };
 
   return (
@@ -133,6 +135,29 @@ const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
     return userName.charAt(0).toUpperCase();
   };
 
+  // Truncate long emails to prevent wrapping
+  const truncateEmail = (email: string, maxLength: number = 28): string => {
+    if (email.length <= maxLength) return email;
+
+    const atIndex = email.indexOf("@");
+    if (atIndex === -1) return email.slice(0, maxLength - 1) + "…";
+
+    const localPart = email.slice(0, atIndex);
+    const domainPart = email.slice(atIndex + 1);
+
+    // Calculate how much we need to truncate
+    const availableForDomain = maxLength - localPart.length - 2; // -2 for @ and …
+
+    if (availableForDomain >= 4) {
+      // Truncate domain: user@gmai…
+      return `${localPart}@${domainPart.slice(0, availableForDomain)}…`;
+    } else {
+      // Domain too short, truncate local part too
+      const halfLength = Math.floor((maxLength - 3) / 2); // -3 for @, …, and buffer
+      return `${localPart.slice(0, halfLength)}…@${domainPart.slice(0, halfLength)}…`;
+    }
+  };
+
   return (
     <Box
       bg={colors.tints.purple08}
@@ -140,19 +165,20 @@ const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
       p="default"
       style={{ overflow: "hidden" }}
     >
-      {/* Purple gradient decoration */}
+      {/* Purple gradient decoration - right side, fading to left */}
       <View
         style={{
           position: "absolute",
-          top: -50,
-          left: -50,
-          height: 200,
+          top: -100,
+          right: -150,
+          width: 400,
+          height: 400,
         }}
       >
-        <Svg width="100%" height="100%" viewBox="0 0 200 200">
+        <Svg width="400" height="400" viewBox="0 0 400 400">
           <Defs>
             <RadialGradient
-              id="profileGradient"
+              id="profileGradientRight"
               cx="50%"
               cy="50%"
               rx="50%"
@@ -161,22 +187,22 @@ const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
               <Stop
                 offset="0%"
                 stopColor={colors.accent.purple}
-                stopOpacity="0.3"
+                stopOpacity="0.35"
               />
               <Stop
                 offset="25%"
                 stopColor={colors.accent.purple}
-                stopOpacity="0.2"
+                stopOpacity="0.25"
               />
               <Stop
                 offset="50%"
                 stopColor={colors.accent.purple}
-                stopOpacity="0.12"
+                stopOpacity="0.15"
               />
               <Stop
                 offset="75%"
                 stopColor={colors.accent.purple}
-                stopOpacity="0.05"
+                stopOpacity="0.06"
               />
               <Stop
                 offset="100%"
@@ -186,11 +212,11 @@ const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
             </RadialGradient>
           </Defs>
           <Ellipse
-            cx="100"
-            cy="100"
-            rx="100"
-            ry="100"
-            fill="url(#profileGradient)"
+            cx="200"
+            cy="200"
+            rx="200"
+            ry="200"
+            fill="url(#profileGradientRight)"
           />
         </Svg>
       </View>
@@ -213,8 +239,8 @@ const ProfileCard: React.FC<ProfileCardProps> = ({ userName, userEmail }) => {
         {/* User Info */}
         <Flex flex={1}>
           <Typography variant="body-semibold">{userName}</Typography>
-          <Typography variant="body-small" color="secondary">
-            {userEmail}
+          <Typography variant="body-small" color="secondary" numberOfLines={1}>
+            {truncateEmail(userEmail)}
           </Typography>
         </Flex>
       </Row>
@@ -366,17 +392,19 @@ export const SettingsMain: React.FC<SettingsMainProps> = ({
           <SettingsRow
             icon={<ShieldCheckIcon size={24} color={colors.text.primary} />}
             label="Privacy Policy"
-            onPress={() =>
-              Linking.openURL("https://www.steadyself.ai/privacy-policy")
-            }
+            onPress={() => {
+              track("mobile_side_menu_item_clicked", { clicked_item: "privacy_policy" });
+              Linking.openURL("https://www.steadyself.ai/privacy-policy");
+            }}
             isExternal
           />
           <SettingsRow
             icon={<DocumentTextIcon size={24} color={colors.text.primary} />}
             label="Terms of Service"
-            onPress={() =>
-              Linking.openURL("https://www.steadyself.ai/terms-conditions")
-            }
+            onPress={() => {
+              track("mobile_side_menu_item_clicked", { clicked_item: "terms_of_service" });
+              Linking.openURL("https://www.steadyself.ai/terms-conditions");
+            }}
             isExternal
           />
         </Box>

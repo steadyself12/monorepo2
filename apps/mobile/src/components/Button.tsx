@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Button
+ * steadyself Design System - Button
  *
  * Button component with filled, outlined, and ghost variants
  * Based on Figma design specifications

@@ -162,7 +162,12 @@ export const ManageAccountOAuth: React.FC<ManageAccountOAuthProps> = ({
   return (
     <Screen>
       {/* Header */}
-      <Row align="center" justify="space-between" px="default" py="xxs">
+      <Row
+        align="center"
+        justify="space-between"
+        px="default"
+        py="xxs"
+      >
         <IconButton
           icon={<ArrowLeftIcon />}
           variant="ghost"

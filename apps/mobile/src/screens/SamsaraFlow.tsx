@@ -166,9 +166,20 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
   };
 
   // Backend hooks
-  const { profile } = useUser();
+  const { profile, updateContext } = useUser();
   const { currentEpisode, startEpisode, updateEpisode, endEpisode } =
     useEpisodes();
+
+  // Mark first session as completed (only if not already marked)
+  const markFirstSessionCompleted = async () => {
+    if (!profile?.user_context?.hasCompletedSamsaraSession) {
+      try {
+        await updateContext({ hasCompletedSamsaraSession: true });
+      } catch {
+        // Non-critical - continue anyway
+      }
+    }
+  };
 
   // Use profile name if available
   const displayName = profile?.display_name || userName;
@@ -231,6 +242,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
               }}
               onComplete={() => {
                 track("Samsara_SessionEnded", { mode: "voice" });
+                markFirstSessionCompleted();
                 navigateTo("feelings-before");
               }}
             />
@@ -248,6 +260,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             }
           >
             <SamsaraTextInput
+              episodeId={currentEpisode?.id}
               onClose={handleClose}
               onHelp={handleHelp}
               onSendMessage={() => {
@@ -255,6 +268,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
               }}
               onMessageTap={() => {
                 track("Samsara_SessionEnded", { mode: "text" });
+                markFirstSessionCompleted();
                 navigateTo("feelings-before");
               }}
             />
@@ -345,7 +359,11 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             }}
             onStartSession={() => {
               track("Aftercare_QuoteViewed");
+              track("mobile_quote_of_the_day_action_taken", { action: "go_to_the_next_exercise" });
               onStartSession?.();
+            }}
+            onShare={() => {
+              track("mobile_quote_of_the_day_action_taken", { action: "share" });
             }}
             quote={dailyQuote.text}
             highlight={dailyQuote.highlight}

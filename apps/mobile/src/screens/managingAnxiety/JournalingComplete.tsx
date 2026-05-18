@@ -7,14 +7,9 @@
 import React, { useRef } from "react";
 import { View, Text, Alert, Share, Platform } from "react-native";
 import { captureRef } from "react-native-view-shot";
-import * as FileSystem from "expo-file-system";
-import Svg, {
-  Defs,
-  RadialGradient,
-  Stop,
-  Ellipse,
-  Path,
-} from "react-native-svg";
+import * as FileSystem from "expo-file-system/legacy";
+import Svg, { Path } from "react-native-svg";
+import { GradientEllipse } from "../../components/GradientEllipse";
 import {
   Screen,
   HomeIndicator,
@@ -96,68 +91,6 @@ const ShareIcon: React.FC<{ color?: string }> = ({
   );
 };
 
-// ============================================
-// AMBER GRADIENT ELLIPSE COMPONENT
-// ============================================
-const AmberGradientEllipse: React.FC = () => {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        top: -50,
-        left: -100,
-        width: 300,
-        height: 300,
-        zIndex: 0,
-      }}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 300 300">
-        <Defs>
-          <RadialGradient
-            id="amberGradientQuote"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop
-              offset="0%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.35"
-            />
-            <Stop
-              offset="25%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.25"
-            />
-            <Stop
-              offset="50%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.15"
-            />
-            <Stop
-              offset="75%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0.06"
-            />
-            <Stop
-              offset="100%"
-              stopColor={colors.secondary.amber}
-              stopOpacity="0"
-            />
-          </RadialGradient>
-        </Defs>
-        <Ellipse
-          cx="150"
-          cy="150"
-          rx="150"
-          ry="150"
-          fill="url(#amberGradientQuote)"
-        />
-      </Svg>
-    </View>
-  );
-};
 
 // ============================================
 // JOURNALING COMPLETE SCREEN
@@ -343,7 +276,11 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
           <View style={{ backgroundColor: "#080808" }}>
             <Box p="lg">
               {/* Decorative gradient */}
-              <AmberGradientEllipse />
+              <GradientEllipse
+                color="amber"
+                size={300}
+                style={{ top: -50, left: -100, bottom: undefined, right: undefined, zIndex: 0 }}
+              />
 
               {/* Opening quote mark */}
               <Box mb="md" style={{ zIndex: 1 }}>

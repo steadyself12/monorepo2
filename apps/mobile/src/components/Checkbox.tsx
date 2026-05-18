@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Checkbox
+ * steadyself Design System - Checkbox
  *
  * Checkbox component for multiple selections or options
  * Based on Figma design specifications

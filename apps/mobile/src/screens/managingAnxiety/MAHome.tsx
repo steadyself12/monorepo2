@@ -5,12 +5,8 @@
  * Based on Figma design: node 37-1031
  */
 import React from "react";
-import { TouchableOpacity, View, Dimensions } from "react-native";
+import { TouchableOpacity, View, useWindowDimensions } from "react-native";
 import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
-
-const { width: SCREEN_WIDTH } = Dimensions.get("window");
-// Calculate card width to fit 2 cards with 24px gap and 20px padding on each side (spacing.default = 20)
-const CARD_WIDTH = Math.floor((SCREEN_WIDTH - 40 - 24) / 2);
 import {
   Screen,
   HomeIndicator,
@@ -65,6 +61,8 @@ interface ExerciseCardProps {
   icon: React.ReactNode;
   backgroundColor: string;
   gradientColor: string;
+  cardWidth: number;
+  cardHeight: number;
   onPress?: () => void;
 }
 
@@ -74,6 +72,8 @@ const ExerciseCard: React.FC<ExerciseCardProps> = ({
   icon,
   backgroundColor,
   gradientColor,
+  cardWidth,
+  cardHeight,
   onPress,
 }) => {
   return (
@@ -84,8 +84,8 @@ const ExerciseCard: React.FC<ExerciseCardProps> = ({
         backgroundColor,
         borderRadius: radius.card,
         padding: spacing.default,
-        width: CARD_WIDTH,
-        height: 212,
+        width: cardWidth,
+        height: cardHeight,
         overflow: "hidden",
         position: "relative",
       }}
@@ -179,6 +179,16 @@ export const MAHome: React.FC<MAHomeProps> = ({
   onExercisePress,
   onCompletedPress,
 }) => {
+  const { width: screenWidth } = useWindowDimensions();
+
+  // Calculate card dimensions responsively
+  // 2 cards per row with 24px gap and 20px padding on each side
+  const gap = 24;
+  const horizontalPadding = spacing.default * 2; // 40px
+  const cardWidth = Math.floor((screenWidth - horizontalPadding - gap) / 2);
+  // Height scales with card width to maintain aspect ratio (~1.28)
+  const cardHeight = Math.floor(cardWidth * 1.28);
+
   const exercises: Array<{
     type: ExerciseType;
     title: string;
@@ -249,7 +259,7 @@ export const MAHome: React.FC<MAHomeProps> = ({
           <Typography variant="h2-italic" color="accent">
             {userName}
           </Typography>
-          ,{"\n"}ready for today's session?
+          ,{"\n"}ready for today's{"\n"}session?
         </Typography>
       </Flex>
 
@@ -273,6 +283,8 @@ export const MAHome: React.FC<MAHomeProps> = ({
               icon={exercise.icon}
               backgroundColor={exercise.backgroundColor}
               gradientColor={exercise.gradientColor}
+              cardWidth={cardWidth}
+              cardHeight={cardHeight}
               onPress={() => onExercisePress?.(exercise.type)}
             />
           ))}

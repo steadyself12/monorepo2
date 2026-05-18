@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Input
+ * steadyself Design System - Input
  *
  * Input components for onboarding and in-app use
  * Based on Figma design specifications

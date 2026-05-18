@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Samsara Orb Component
+ * steadyself Design System - Samsara Orb Component
  *
  * Soft glowing orb with stippled grain texture in the glow.
  * Supports Gemini Live states: idle, connecting, listening, speaking.
@@ -305,41 +305,47 @@ const SamsaraOrbAnimated: React.FC<{
 
   // Grain animation
   useEffect(() => {
-    let grainInterval: ReturnType<typeof setInterval>;
+    let grainInterval: ReturnType<typeof setInterval> | null = null;
+    let fadeInterval: ReturnType<typeof setInterval> | null = null;
+    let fadeTimeout: ReturnType<typeof setTimeout> | null = null;
 
     const showGrain =
       effectiveState === "listening" || effectiveState === "speaking";
 
     if (showGrain) {
       // Fade in grain
-      const fadeIn = setInterval(() => {
+      fadeInterval = setInterval(() => {
         setGrainOpacity((prev) => Math.min(prev + 0.05, 1));
       }, 50);
 
-      setTimeout(() => clearInterval(fadeIn), 1500);
+      fadeTimeout = setTimeout(() => {
+        if (fadeInterval) clearInterval(fadeInterval);
+        fadeInterval = null;
+      }, 1500);
 
       // Update grain seed at 15fps
       grainInterval = setInterval(() => {
         setGrainSeed((prev) => prev + 1.5);
       }, 66);
-
-      return () => {
-        clearInterval(grainInterval);
-      };
     } else {
       // Fade out grain
-      const fadeOut = setInterval(() => {
+      fadeInterval = setInterval(() => {
         setGrainOpacity((prev) => {
           if (prev <= 0) {
-            clearInterval(fadeOut);
+            if (fadeInterval) clearInterval(fadeInterval);
+            fadeInterval = null;
             return 0;
           }
           return prev - 0.05;
         });
       }, 40);
-
-      return () => clearInterval(fadeOut);
     }
+
+    return () => {
+      if (grainInterval) clearInterval(grainInterval);
+      if (fadeInterval) clearInterval(fadeInterval);
+      if (fadeTimeout) clearTimeout(fadeTimeout);
+    };
   }, [effectiveState]);
 
   const animatedStyle = useAnimatedStyle(() => ({

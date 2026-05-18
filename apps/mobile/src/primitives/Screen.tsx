@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Screen Component
+ * steadyself Design System - Screen Component
  *
  * A screen container primitive with SafeAreaView, StatusBar, and common layout.
  * Used as the root component for all screens.

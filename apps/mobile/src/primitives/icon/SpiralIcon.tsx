@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Spiral Icon
+ * steadyself Design System - Spiral Icon
  *
  * Custom Spiral icon for benefit cards
  * Based on spiral.svg

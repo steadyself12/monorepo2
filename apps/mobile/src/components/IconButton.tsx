@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - IconButton
+ * steadyself Design System - IconButton
  *
  * Icon button component with filled, outlined, and ghost variants
  * Based on Figma design specifications

@@ -1,7 +1,7 @@
 /**
  * Settings Flow - Screen Exports
  *
- * All settings-related screens for the SteadySelf app
+ * All settings-related screens for the steadyself app
  */
 
 // Main Settings

@@ -18,7 +18,7 @@ import {
   ScrollView,
 } from "react-native";
 import * as Haptics from "expo-haptics";
-import Svg, { Defs, RadialGradient, Stop, Ellipse } from "react-native-svg";
+import { GradientEllipse } from "../../components/GradientEllipse";
 import Animated, { FadeIn } from "react-native-reanimated";
 import {
   Screen,
@@ -126,46 +126,6 @@ const senseConfigs: Record<GroundingSense, SenseConfig> = {
   },
 };
 
-// ============================================
-// BEIGE GRADIENT ELLIPSE COMPONENT
-// ============================================
-const BeigeGradientEllipse: React.FC = () => {
-  return (
-    <View
-      style={{
-        position: "absolute",
-        bottom: -80,
-        right: -80,
-        width: 400,
-        height: 400,
-      }}
-    >
-      <Svg width="100%" height="100%" viewBox="0 0 400 400">
-        <Defs>
-          <RadialGradient
-            id="beigeGradientInput"
-            cx="50%"
-            cy="50%"
-            rx="50%"
-            ry="50%"
-          >
-            <Stop offset="0%" stopColor="#F2E4BB" stopOpacity="0.15" />
-            <Stop offset="30%" stopColor="#F2E4BB" stopOpacity="0.1" />
-            <Stop offset="60%" stopColor="#F2E4BB" stopOpacity="0.05" />
-            <Stop offset="100%" stopColor="#F2E4BB" stopOpacity="0" />
-          </RadialGradient>
-        </Defs>
-        <Ellipse
-          cx="200"
-          cy="200"
-          rx="200"
-          ry="200"
-          fill="url(#beigeGradientInput)"
-        />
-      </Svg>
-    </View>
-  );
-};
 
 // ============================================
 // SENSE CARD COMPONENT
@@ -246,7 +206,7 @@ const SenseCard: React.FC<SenseCardProps> = ({ sense, items }) => {
         <Flex flex={1} />
 
         {/* Decorative Beige Gradient */}
-        <BeigeGradientEllipse />
+        <GradientEllipse color="beige" size={400} style={{ bottom: -80, right: -80 }} />
       </Box>
     </View>
   );
@@ -275,7 +235,7 @@ const CompletionCard: React.FC = () => {
         </Center>
 
         {/* Decorative Beige Gradient */}
-        <BeigeGradientEllipse />
+        <GradientEllipse color="beige" size={400} style={{ bottom: -80, right: -80 }} />
       </Box>
     </View>
   );
@@ -344,6 +304,7 @@ export const ReframeGroundingInput: React.FC<ReframeGroundingInputProps> = ({
   const hasWarnedRef = useRef(false);
   const currentIndexRef = useRef(currentIndex);
   currentIndexRef.current = currentIndex;
+  const lastOffsetRef = useRef(currentIndex * SCREEN_WIDTH);
 
   // Check if forward scroll is allowed from a given index
   const canScrollForwardFrom = useCallback(
@@ -354,17 +315,20 @@ export const ReframeGroundingInput: React.FC<ReframeGroundingInputProps> = ({
     [allItems],
   );
 
+  // Determine if scrolling should be enabled at all
+  const canGoBack = currentIndex > 0;
+  const canGoForward = canScrollForwardFrom(currentIndex);
+  const scrollEnabled = canGoBack || canGoForward;
+
   // Real-time scroll monitoring - prevent forward scroll without entries
   const handleScroll = useCallback(
     (event: any) => {
       const offsetX = event.nativeEvent.contentOffset.x;
       const currentOffset = currentIndexRef.current * SCREEN_WIDTH;
 
-      // If trying to scroll forward without entries, snap back
-      if (
-        offsetX > currentOffset + 10 &&
-        !canScrollForwardFrom(currentIndexRef.current)
-      ) {
+      // If trying to scroll forward without entries, immediately snap back
+      if (offsetX > currentOffset + 1 && !canScrollForwardFrom(currentIndexRef.current)) {
+        // Immediately lock to current position
         flatListRef.current?.scrollToOffset({
           offset: currentOffset,
           animated: false,
@@ -375,11 +339,13 @@ export const ReframeGroundingInput: React.FC<ReframeGroundingInputProps> = ({
           hasWarnedRef.current = true;
         }
       }
+
+      lastOffsetRef.current = offsetX;
     },
     [canScrollForwardFrom],
   );
 
-  // Reset warning flag when scroll ends
+  // Reset warning flag when scroll begins
   const handleScrollBeginDrag = useCallback(() => {
     hasWarnedRef.current = false;
   }, []);
@@ -470,12 +436,13 @@ export const ReframeGroundingInput: React.FC<ReframeGroundingInputProps> = ({
             keyExtractor={(item) => item}
             horizontal
             pagingEnabled
+            scrollEnabled={scrollEnabled}
             showsHorizontalScrollIndicator={false}
             onScroll={handleScroll}
             onScrollBeginDrag={handleScrollBeginDrag}
             onMomentumScrollEnd={handleScrollEnd}
             onScrollEndDrag={handleScrollEnd}
-            scrollEventThrottle={8}
+            scrollEventThrottle={1}
             getItemLayout={(_, index) => ({
               length: SCREEN_WIDTH,
               offset: SCREEN_WIDTH * index,
@@ -483,6 +450,7 @@ export const ReframeGroundingInput: React.FC<ReframeGroundingInputProps> = ({
             })}
             snapToInterval={SCREEN_WIDTH}
             decelerationRate="fast"
+            bounces={canGoForward}
             contentContainerStyle={{ paddingHorizontal: 0 }}
           />
         </Flex>
@@ -561,7 +529,7 @@ export const ReframeGroundingInput: React.FC<ReframeGroundingInputProps> = ({
                   <Typography
                     variant="body-sm"
                     align="center"
-                    style={{ color: colors.semantic.warningBright }}
+                    style={{ color: colors.semantic.warning }}
                   >
                     Add at least 1 thing you can {config.boldWord}
                   </Typography>

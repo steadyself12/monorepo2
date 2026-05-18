@@ -5,7 +5,7 @@
  * blue, white, and purple flowing inside.
  */
 import React, { useEffect, useState, useRef } from "react";
-import { View, ViewStyle } from "react-native";
+import { View, ViewStyle, Platform } from "react-native";
 import {
   Canvas,
   Circle,
@@ -25,6 +25,7 @@ import Animated, {
   withTiming,
   withSequence,
   Easing,
+  cancelAnimation,
 } from "react-native-reanimated";
 
 // ============================================
@@ -228,7 +229,7 @@ const SkiaActiveOrb: React.FC<SkiaActiveOrbProps> = ({
     >
       {/* ========== SAMSARA ORB BASE (from SamsaraOrb.tsx) ========== */}
 
-      {/* LAYER 0: Fine grain stippling */}
+      {/* LAYER 0: Fine grain stippling - simplified on Android (no FractalNoise) */}
       {grainOpacity > 0 && (
         <Group opacity={grainOpacity * 0.5}>
           <Circle cx={center} cy={center} r={grainRadius}>
@@ -244,22 +245,25 @@ const SkiaActiveOrb: React.FC<SkiaActiveOrbProps> = ({
             />
             <BlurMask blur={glowBlur * 4} style="normal" />
           </Circle>
-          <Circle
-            cx={center}
-            cy={center}
-            r={grainRadius * 0.95}
-            blendMode="softLight"
-          >
-            <FractalNoise
-              freqX={0.45}
-              freqY={0.45}
-              octaves={4}
-              seed={grainSeed}
-              tileWidth={512}
-              tileHeight={512}
-            />
-            <BlurMask blur={glowBlur * 0.25} style="normal" />
-          </Circle>
+          {/* FractalNoise is very expensive - skip on Android to prevent crashes */}
+          {Platform.OS !== "android" && (
+            <Circle
+              cx={center}
+              cy={center}
+              r={grainRadius * 0.95}
+              blendMode="softLight"
+            >
+              <FractalNoise
+                freqX={0.45}
+                freqY={0.45}
+                octaves={4}
+                seed={grainSeed}
+                tileWidth={512}
+                tileHeight={512}
+              />
+              <BlurMask blur={glowBlur * 0.25} style="normal" />
+            </Circle>
+          )}
         </Group>
       )}
 
@@ -324,7 +328,7 @@ const SkiaActiveOrb: React.FC<SkiaActiveOrbProps> = ({
           </Path>
         </Group>
 
-        {/* BLUE & PURPLE WISPS - varying deep hues, no white */}
+        {/* BLUE & PURPLE WISPS - Android uses only 3 (vs 8 on iOS) to reduce GPU load */}
 
         {/* Deep Blue */}
         <Group opacity={wispOpacity * 0.55} blendMode="screen">
@@ -377,90 +381,95 @@ const SkiaActiveOrb: React.FC<SkiaActiveOrbProps> = ({
           </Path>
         </Group>
 
-        {/* Deep Violet */}
-        <Group opacity={wispOpacity * 0.45} blendMode="screen">
-          <Path path={blob4}>
-            <RadialGradient
-              c={vec(blob4X, blob4Y)}
-              r={orbRadius * 0.38}
-              colors={[
-                "rgba(120, 80, 190, 0.75)",
-                "rgba(100, 60, 170, 0.55)",
-                "rgba(80, 40, 150, 0.35)",
-                "rgba(60, 20, 130, 0.08)",
-              ]}
-            />
-            <BlurMask blur={size * 0.012} style="normal" />
-          </Path>
-        </Group>
+        {/* iOS only: Additional 5 blobs for richer effect */}
+        {Platform.OS !== "android" && (
+          <>
+            {/* Deep Violet */}
+            <Group opacity={wispOpacity * 0.45} blendMode="screen">
+              <Path path={blob4}>
+                <RadialGradient
+                  c={vec(blob4X, blob4Y)}
+                  r={orbRadius * 0.38}
+                  colors={[
+                    "rgba(120, 80, 190, 0.75)",
+                    "rgba(100, 60, 170, 0.55)",
+                    "rgba(80, 40, 150, 0.35)",
+                    "rgba(60, 20, 130, 0.08)",
+                  ]}
+                />
+                <BlurMask blur={size * 0.012} style="normal" />
+              </Path>
+            </Group>
 
-        {/* Lavender Blue */}
-        <Group opacity={wispOpacity * 0.5} blendMode="screen">
-          <Path path={blob5}>
-            <RadialGradient
-              c={vec(blob5X, blob5Y)}
-              r={orbRadius * 0.45}
-              colors={[
-                "rgba(140, 150, 230, 0.7)",
-                "rgba(120, 130, 210, 0.5)",
-                "rgba(100, 110, 190, 0.3)",
-                "rgba(80, 90, 170, 0.08)",
-              ]}
-            />
-            <BlurMask blur={size * 0.01} style="normal" />
-          </Path>
-        </Group>
+            {/* Lavender Blue */}
+            <Group opacity={wispOpacity * 0.5} blendMode="screen">
+              <Path path={blob5}>
+                <RadialGradient
+                  c={vec(blob5X, blob5Y)}
+                  r={orbRadius * 0.45}
+                  colors={[
+                    "rgba(140, 150, 230, 0.7)",
+                    "rgba(120, 130, 210, 0.5)",
+                    "rgba(100, 110, 190, 0.3)",
+                    "rgba(80, 90, 170, 0.08)",
+                  ]}
+                />
+                <BlurMask blur={size * 0.01} style="normal" />
+              </Path>
+            </Group>
 
-        {/* Deep Indigo */}
-        <Group opacity={wispOpacity * 0.45} blendMode="screen">
-          <Path path={blob6}>
-            <RadialGradient
-              c={vec(blob6X, blob6Y)}
-              r={orbRadius * 0.4}
-              colors={[
-                "rgba(90, 80, 180, 0.75)",
-                "rgba(70, 60, 160, 0.55)",
-                "rgba(50, 40, 140, 0.35)",
-                "rgba(40, 30, 120, 0.08)",
-              ]}
-            />
-            <BlurMask blur={size * 0.011} style="normal" />
-          </Path>
-        </Group>
+            {/* Deep Indigo */}
+            <Group opacity={wispOpacity * 0.45} blendMode="screen">
+              <Path path={blob6}>
+                <RadialGradient
+                  c={vec(blob6X, blob6Y)}
+                  r={orbRadius * 0.4}
+                  colors={[
+                    "rgba(90, 80, 180, 0.75)",
+                    "rgba(70, 60, 160, 0.55)",
+                    "rgba(50, 40, 140, 0.35)",
+                    "rgba(40, 30, 120, 0.08)",
+                  ]}
+                />
+                <BlurMask blur={size * 0.011} style="normal" />
+              </Path>
+            </Group>
 
-        {/* Sky Blue accent */}
-        <Group opacity={wispOpacity * 0.5} blendMode="screen">
-          <Path path={blob7}>
-            <RadialGradient
-              c={vec(blob7X, blob7Y)}
-              r={orbRadius * 0.46}
-              colors={[
-                "rgba(100, 170, 250, 0.7)",
-                "rgba(80, 150, 230, 0.5)",
-                "rgba(90, 130, 210, 0.3)",
-                "rgba(110, 110, 190, 0.08)",
-              ]}
-            />
-            <BlurMask blur={size * 0.01} style="normal" />
-          </Path>
-        </Group>
+            {/* Sky Blue accent */}
+            <Group opacity={wispOpacity * 0.5} blendMode="screen">
+              <Path path={blob7}>
+                <RadialGradient
+                  c={vec(blob7X, blob7Y)}
+                  r={orbRadius * 0.46}
+                  colors={[
+                    "rgba(100, 170, 250, 0.7)",
+                    "rgba(80, 150, 230, 0.5)",
+                    "rgba(90, 130, 210, 0.3)",
+                    "rgba(110, 110, 190, 0.08)",
+                  ]}
+                />
+                <BlurMask blur={size * 0.01} style="normal" />
+              </Path>
+            </Group>
 
-        {/* Royal Purple */}
-        <Group opacity={wispOpacity * 0.45} blendMode="screen">
-          <Path path={blob8}>
-            <RadialGradient
-              c={vec(blob8X, blob8Y)}
-              r={orbRadius * 0.43}
-              colors={[
-                "rgba(110, 70, 200, 0.75)",
-                "rgba(90, 50, 180, 0.55)",
-                "rgba(70, 35, 160, 0.35)",
-                "rgba(55, 25, 140, 0.08)",
-              ]}
-            />
-            <BlurMask blur={size * 0.011} style="normal" />
-          </Path>
-        </Group>
+            {/* Royal Purple */}
+            <Group opacity={wispOpacity * 0.45} blendMode="screen">
+              <Path path={blob8}>
+                <RadialGradient
+                  c={vec(blob8X, blob8Y)}
+                  r={orbRadius * 0.43}
+                  colors={[
+                    "rgba(110, 70, 200, 0.75)",
+                    "rgba(90, 50, 180, 0.55)",
+                    "rgba(70, 35, 160, 0.35)",
+                    "rgba(55, 25, 140, 0.08)",
+                  ]}
+                />
+                <BlurMask blur={size * 0.011} style="normal" />
+              </Path>
+            </Group>
+          </>
+        )}
       </Mask>
 
       {/* LAYER 3: Inner cream highlight - 60% opacity (on top of wisps) */}
@@ -480,6 +489,7 @@ const SkiaActiveOrb: React.FC<SkiaActiveOrbProps> = ({
 
 // ============================================
 // ANIMATED WRAPPER
+// ANDROID MEMORY FIX: Properly cancel animations and clean up intervals
 // ============================================
 const ActiveSamsaraOrbAnimated: React.FC<{
   size: number;
@@ -490,10 +500,18 @@ const ActiveSamsaraOrbAnimated: React.FC<{
   const [wispOpacity, setWispOpacity] = useState(1);
   const [grainSeed, setGrainSeed] = useState(9140);
   const [grainOpacity, setGrainOpacity] = useState(0);
-  const animationRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Track all intervals for proper cleanup
+  const animationRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const grainIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const fadeIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // ANDROID MEMORY FIX: Breathing animation with proper cleanup on unmount
   useEffect(() => {
-    // Breathing animation
+    // Cancel any existing animation before starting new one
+    cancelAnimation(scale);
+
+    // Start breathing animation
     scale.value = withRepeat(
       withSequence(
         withTiming(1.05, {
@@ -508,36 +526,73 @@ const ActiveSamsaraOrbAnimated: React.FC<{
       -1,
       false,
     );
-  }, []);
 
-  // Grain animation (same as SamsaraOrb)
+    // CRITICAL: Cancel animation on unmount to prevent memory leak
+    return () => {
+      cancelAnimation(scale);
+    };
+  }, [scale]);
+
+  // Grain animation (same as SamsaraOrb) - with proper cleanup
   useEffect(() => {
-    let grainInterval: ReturnType<typeof setInterval>;
+    // Clear any existing intervals first
+    if (grainIntervalRef.current) {
+      clearInterval(grainIntervalRef.current);
+    }
+    if (fadeIntervalRef.current) {
+      clearInterval(fadeIntervalRef.current);
+    }
 
     // Always show grain for active orb
-    const fadeIn = setInterval(() => {
-      setGrainOpacity((prev) => Math.min(prev + 0.05, 1));
+    fadeIntervalRef.current = setInterval(() => {
+      setGrainOpacity((prev) => {
+        if (prev >= 1) {
+          if (fadeIntervalRef.current) {
+            clearInterval(fadeIntervalRef.current);
+            fadeIntervalRef.current = null;
+          }
+          return 1;
+        }
+        return Math.min(prev + 0.05, 1);
+      });
     }, 50);
 
-    setTimeout(() => clearInterval(fadeIn), 1500);
-
-    grainInterval = setInterval(() => {
-      setGrainSeed((prev) => prev + 1.5);
-    }, 66);
+    // Android: Slower grain animation to reduce CPU load
+    const grainIntervalMs = Platform.OS === "android" ? 150 : 66;
+    const grainStep = Platform.OS === "android" ? 3.4 : 1.5;
+    grainIntervalRef.current = setInterval(() => {
+      setGrainSeed((prev) => prev + grainStep);
+    }, grainIntervalMs);
 
     return () => {
-      clearInterval(grainInterval);
+      if (grainIntervalRef.current) {
+        clearInterval(grainIntervalRef.current);
+        grainIntervalRef.current = null;
+      }
+      if (fadeIntervalRef.current) {
+        clearInterval(fadeIntervalRef.current);
+        fadeIntervalRef.current = null;
+      }
     };
   }, []);
 
-  // Wisp animation
+  // Wisp animation - with proper cleanup
   useEffect(() => {
+    // Always clear previous animation interval first
+    if (animationRef.current) {
+      clearInterval(animationRef.current);
+      animationRef.current = null;
+    }
+
     if (isListening) {
       // Fade in wisps
-      const fadeIn = setInterval(() => {
+      let fadeInInterval: ReturnType<typeof setInterval> | null = setInterval(() => {
         setWispOpacity((prev) => {
           if (prev >= 1) {
-            clearInterval(fadeIn);
+            if (fadeInInterval) {
+              clearInterval(fadeInInterval);
+              fadeInInterval = null;
+            }
             return 1;
           }
           return prev + 0.05;
@@ -545,34 +600,42 @@ const ActiveSamsaraOrbAnimated: React.FC<{
       }, 50);
 
       // Animate time continuously - fast mesmerizing swirling
+      // Android: Use slower animation (100ms) to reduce CPU load on low-end devices
+      const animInterval = Platform.OS === "android" ? 100 : 33;
+      const timeStep = Platform.OS === "android" ? 0.54 : 0.18;
       animationRef.current = setInterval(() => {
-        setTime((prev) => prev + 0.18);
-      }, 33);
+        setTime((prev) => prev + timeStep);
+      }, animInterval);
 
       return () => {
-        clearInterval(fadeIn);
+        if (fadeInInterval) {
+          clearInterval(fadeInInterval);
+        }
         if (animationRef.current) {
           clearInterval(animationRef.current);
+          animationRef.current = null;
         }
       };
     } else {
       // Fade out wisps
-      const fadeOut = setInterval(() => {
+      let fadeOutInterval: ReturnType<typeof setInterval> | null = setInterval(() => {
         setWispOpacity((prev) => {
           if (prev <= 0) {
-            clearInterval(fadeOut);
+            if (fadeOutInterval) {
+              clearInterval(fadeOutInterval);
+              fadeOutInterval = null;
+            }
             return 0;
           }
           return prev - 0.05;
         });
       }, 40);
 
-      if (animationRef.current) {
-        clearInterval(animationRef.current);
-        animationRef.current = null;
-      }
-
-      return () => clearInterval(fadeOut);
+      return () => {
+        if (fadeOutInterval) {
+          clearInterval(fadeOutInterval);
+        }
+      };
     }
   }, [isListening]);
 

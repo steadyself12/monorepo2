@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Border Radius
+ * steadyself Design System - Border Radius
  *
  * Radius scale for rounded corners throughout the UI
  * Based on Figma design specifications

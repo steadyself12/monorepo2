@@ -1,5 +1,5 @@
 /**
- * SteadySelf Design System - Card
+ * steadyself Design System - Card
  *
  * Card components with various styles and gradient support
  * Based on Figma design specifications

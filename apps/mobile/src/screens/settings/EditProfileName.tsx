@@ -64,7 +64,12 @@ export const EditProfileName: React.FC<EditProfileNameProps> = ({
         style={{ flex: 1 }}
       >
         {/* Header */}
-        <Row align="center" justify="space-between" px="default" py="xxs">
+        <Row
+          align="center"
+          justify="space-between"
+          px="default"
+          py="xxs"
+        >
           <IconButton
             icon={<ArrowLeftIcon />}
             variant="ghost"
