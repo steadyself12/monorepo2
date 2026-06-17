@@ -9,8 +9,8 @@
       "distribution": "internal",
       "env": {
         "APP_ENV": "development",
-        "EXPO_PUBLIC_SUPABASE_URL": "https://eiwbpiahtpfxaxvtwgks.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVpd2JwaWFodHBmeGF4dnR3Z2tzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjA3NDAyMTUsImV4cCI6MjA3NjMxNjIxNX0.hjMnlPFvrCeN8RNRTeFjOpq09Iw0FQmDnxgfymjYMV8",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ymabpdfajatnafyxzazd.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltYWJwZGZhamF0bmFmeXh6YXpkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk1MTI1OTMsImV4cCI6MjA5NTA4ODU5M30.l4uFwziK_B0lVT9j6klk07f7Y-DcMhdHcelJX5hh1bM",
         "EXPO_PUBLIC_SENTRY_DSN": "https://b335828b59ce279ed418ec0a3fe85254@o4511117381533696.ingest.us.sentry.io/4511120104685568",
         "EXPO_PUBLIC_AMPLITUDE_API_KEY": "8a40ab9bf5911ce0de78d1c60cb91a81",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
@@ -25,8 +25,8 @@
       },
       "env": {
         "APP_ENV": "development",
-        "EXPO_PUBLIC_SUPABASE_URL": "https://eiwbpiahtpfxaxvtwgks.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVpd2JwaWFodHBmeGF4dnR3Z2tzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjA3NDAyMTUsImV4cCI6MjA3NjMxNjIxNX0.hjMnlPFvrCeN8RNRTeFjOpq09Iw0FQmDnxgfymjYMV8",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ymabpdfajatnafyxzazd.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltYWJwZGZhamF0bmFmeXh6YXpkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk1MTI1OTMsImV4cCI6MjA5NTA4ODU5M30.l4uFwziK_B0lVT9j6klk07f7Y-DcMhdHcelJX5hh1bM",
         "EXPO_PUBLIC_SENTRY_DSN": "https://b335828b59ce279ed418ec0a3fe85254@o4511117381533696.ingest.us.sentry.io/4511120104685568",
         "EXPO_PUBLIC_AMPLITUDE_API_KEY": "8a40ab9bf5911ce0de78d1c60cb91a81",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
@@ -38,8 +38,8 @@
       "channel": "preview",
       "env": {
         "APP_ENV": "preview",
-        "EXPO_PUBLIC_SUPABASE_URL": "https://eiwbpiahtpfxaxvtwgks.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVpd2JwaWFodHBmeGF4dnR3Z2tzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjA3NDAyMTUsImV4cCI6MjA3NjMxNjIxNX0.hjMnlPFvrCeN8RNRTeFjOpq09Iw0FQmDnxgfymjYMV8",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ymabpdfajatnafyxzazd.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltYWJwZGZhamF0bmFmeXh6YXpkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk1MTI1OTMsImV4cCI6MjA5NTA4ODU5M30.l4uFwziK_B0lVT9j6klk07f7Y-DcMhdHcelJX5hh1bM",
         "EXPO_PUBLIC_SENTRY_DSN": "https://b335828b59ce279ed418ec0a3fe85254@o4511117381533696.ingest.us.sentry.io/4511120104685568",
         "EXPO_PUBLIC_AMPLITUDE_API_KEY": "8a40ab9bf5911ce0de78d1c60cb91a81",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",
@@ -55,8 +55,8 @@
       "env": {
         "APP_ENV": "production",
         "RCT_NEW_ARCH_ENABLED": "1",
-        "EXPO_PUBLIC_SUPABASE_URL": "https://eiwbpiahtpfxaxvtwgks.supabase.co",
-        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImVpd2JwaWFodHBmeGF4dnR3Z2tzIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NjA3NDAyMTUsImV4cCI6MjA3NjMxNjIxNX0.hjMnlPFvrCeN8RNRTeFjOpq09Iw0FQmDnxgfymjYMV8",
+        "EXPO_PUBLIC_SUPABASE_URL": "https://ymabpdfajatnafyxzazd.supabase.co",
+        "EXPO_PUBLIC_SUPABASE_ANON_KEY": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InltYWJwZGZhamF0bmFmeXh6YXpkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk1MTI1OTMsImV4cCI6MjA5NTA4ODU5M30.l4uFwziK_B0lVT9j6klk07f7Y-DcMhdHcelJX5hh1bM",
         "EXPO_PUBLIC_SENTRY_DSN": "https://52e4ccb81a344189898c1eb6b90f6297@o4511117381533696.ingest.us.sentry.io/4511117394575360",
         "EXPO_PUBLIC_AMPLITUDE_API_KEY": "6b8d22bad856b397f6ee035bfbc298f6",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "435419258136-j7irqp7204247fe2pcho9s2hnk8da397.apps.googleusercontent.com",

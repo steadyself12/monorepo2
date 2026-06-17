@@ -8,7 +8,7 @@ import { User, Session } from '@supabase/supabase-js';
 /**
  * Supported OAuth providers
  */
-export type AuthProvider = 'email' | 'apple' | 'google';
+export type AuthProvider = 'email' | 'google';
 
 /**
  * Authentication status

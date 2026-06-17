@@ -13,7 +13,6 @@ import {
   Box,
   Typography,
   GoogleIcon,
-  AppleIcon,
   ArrowLeftIcon,
   colors,
   BlurredLogo,
@@ -32,8 +31,6 @@ export interface OnboardingSignUpOptionsProps {
   onBack?: () => void;
   /** Called when Google sign in is selected */
   onGoogleSignUp?: () => void;
-  /** Called when Apple sign in is selected */
-  onAppleSignUp?: () => void;
   /** Called when Email sign in is selected */
   onEmailSignUp?: () => void;
 }
@@ -43,7 +40,7 @@ export interface OnboardingSignUpOptionsProps {
 // ============================================
 export const OnboardingSignUpOptions: React.FC<
   OnboardingSignUpOptionsProps
-> = ({ onBack, onGoogleSignUp, onAppleSignUp, onEmailSignUp }) => {
+> = ({ onBack, onGoogleSignUp, onEmailSignUp }) => {
   // Start from bottom of screen
   const slideAnim = useRef(new Animated.Value(SCREEN_HEIGHT)).current;
   const opacityAnim = useRef(new Animated.Value(0)).current;
@@ -126,19 +123,6 @@ export const OnboardingSignUpOptions: React.FC<
               variant="filled"
               iconLeft={<GoogleIcon size={24} />}
               onPress={onGoogleSignUp}
-              fullWidth
-              style={{
-                backgroundColor: colors.product.black,
-              }}
-              labelStyle={{
-                color: colors.product.white,
-              }}
-            />
-            <Button
-              label="Continue with Apple"
-              variant="filled"
-              iconLeft={<AppleIcon size={24} color={colors.product.white} />}
-              onPress={onAppleSignUp}
               fullWidth
               style={{
                 backgroundColor: colors.product.black,

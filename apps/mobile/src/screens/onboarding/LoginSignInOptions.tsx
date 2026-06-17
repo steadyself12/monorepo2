@@ -14,7 +14,6 @@ import {
   Typography,
   ArrowLeftIcon,
   GoogleIcon,
-  AppleIcon,
   colors,
   BlurredLogo,
   radius,
@@ -32,8 +31,6 @@ export interface LoginSignInOptionsProps {
   onBack?: () => void;
   /** Called when Google sign in is selected */
   onGoogleSignIn?: () => void;
-  /** Called when Apple sign in is selected */
-  onAppleSignIn?: () => void;
   /** Called when Email sign in is selected */
   onEmailSignIn?: () => void;
 }
@@ -44,7 +41,6 @@ export interface LoginSignInOptionsProps {
 export const LoginSignInOptions: React.FC<LoginSignInOptionsProps> = ({
   onBack,
   onGoogleSignIn,
-  onAppleSignIn,
   onEmailSignIn,
 }) => {
   // Start from bottom of screen
@@ -129,19 +125,6 @@ export const LoginSignInOptions: React.FC<LoginSignInOptionsProps> = ({
               variant="filled"
               iconLeft={<GoogleIcon size={24} />}
               onPress={onGoogleSignIn}
-              fullWidth
-              style={{
-                backgroundColor: colors.product.black,
-              }}
-              labelStyle={{
-                color: colors.product.white,
-              }}
-            />
-            <Button
-              label="Continue with Apple"
-              variant="filled"
-              iconLeft={<AppleIcon size={24} color={colors.product.white} />}
-              onPress={onAppleSignIn}
               fullWidth
               style={{
                 backgroundColor: colors.product.black,

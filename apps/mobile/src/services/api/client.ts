@@ -46,7 +46,7 @@ export interface UserProfile {
   id: string;
   email: string | null;
   display_name: string | null;
-  auth_provider: "email" | "apple" | "google";
+  auth_provider: "email" | "google";
   program_progress: ProgramProgress;
   user_context: UserContext;
   consent_flags: ConsentFlags;

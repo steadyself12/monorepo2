@@ -42,7 +42,7 @@ import { SettingsFlow } from "../SettingsFlow";
 import { SamsaraFlow } from "../SamsaraFlow";
 import { LoadingScreen } from "../../components/LoadingScreen";
 import { useAuth, useUser, useProgram } from "../../services";
-import { signInWithGoogle, signInWithApple } from "../../services/auth";
+import { signInWithGoogle } from "../../services/auth";
 import { colors } from "../../primitives";
 
 // ============================================
@@ -233,25 +233,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       }
     } catch (error) {
       Alert.alert("Error", "Failed to sign in with Google");
-    } finally {
-      setIsLoading(false);
-    }
-  };
-
-  const handleAppleAuth = async () => {
-    setIsLoading(true);
-    try {
-      const result = await signInWithApple();
-      if (result.success) {
-        await handleOAuthSuccess(result.isNewUser ?? false);
-      } else if (result.error !== "Sign in cancelled") {
-        Alert.alert(
-          "Sign In Failed",
-          result.error || "Could not sign in with Apple",
-        );
-      }
-    } catch (error) {
-      Alert.alert("Error", "Failed to sign in with Apple");
     } finally {
       setIsLoading(false);
     }
@@ -641,7 +622,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             onBack={handleBack}
             onEmailSignUp={handleEmailSignUp}
             onGoogleSignUp={handleGoogleAuth}
-            onAppleSignUp={handleAppleAuth}
           />
         );
 
@@ -726,7 +706,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             onBack={handleBack}
             onEmailSignIn={handleEmailSignIn}
             onGoogleSignIn={handleGoogleAuth}
-            onAppleSignIn={handleAppleAuth}
           />
         );
 

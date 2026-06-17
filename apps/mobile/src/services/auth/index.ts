@@ -9,7 +9,6 @@ export type { AuthState, AuthStatus, AuthProvider, SignUpData, SignInData, SignU
 // OAuth utilities
 export {
   signInWithGoogle,
-  signInWithApple,
   setupOAuthUrlListener,
   handleOAuthCallback,
   getOAuthRedirectUrl,

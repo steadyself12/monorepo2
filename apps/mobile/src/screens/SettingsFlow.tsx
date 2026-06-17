@@ -85,15 +85,15 @@ export const SettingsFlow: React.FC<SettingsFlowProps> = ({
 
     // Check 1: identities array (most reliable - shows all linked providers)
     const hasOAuthIdentity = user.identities?.some(
-      (identity) => identity.provider === "google" || identity.provider === "apple"
+      (identity) => identity.provider === "google"
     );
 
     // Check 2: app_metadata.providers array (set by our Edge Function)
     const providers = (user.app_metadata as { providers?: string[] })?.providers || [];
-    const hasOAuthProvider = providers.includes("google") || providers.includes("apple");
+    const hasOAuthProvider = providers.includes("google");
 
     // Check 3: profile auth_provider (fallback, may be incorrect due to magic link)
-    const profileIsOAuth = profile?.auth_provider === "google" || profile?.auth_provider === "apple";
+    const profileIsOAuth = profile?.auth_provider === "google";
 
     if (__DEV__) {
       console.log("[Settings] OAuth detection:", {
