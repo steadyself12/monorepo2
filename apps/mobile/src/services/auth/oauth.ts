@@ -2,11 +2,10 @@
  * OAuth Utilities
  *
  * Handles OAuth authentication for Google.
- * Uses native Google Sign-In SDK with Supabase signInWithIdToken (nonce-verified).
+ * Uses native Google Sign-In SDK with Supabase signInWithIdToken.
  */
 import { Platform } from "react-native";
 import { supabase } from "../../../lib/supabase";
-import * as Crypto from "expo-crypto";
 import {
   GoogleSignin,
   isSuccessResponse,
@@ -234,35 +233,9 @@ export async function handleOAuthCallback(url: string): Promise<OAuthResult> {
 }
 
 /**
- * Generate a random nonce for OAuth security
- * Uses expo-crypto for React Native compatibility
- */
-function generateNonce(length = 32): string {
-  const randomBytes = Crypto.getRandomBytes(length);
-  const chars =
-    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-  let result = "";
-  for (let i = 0; i < length; i++) {
-    result += chars[randomBytes[i] % chars.length];
-  }
-  return result;
-}
-
-/**
- * Hash a string using SHA-256
- * Uses expo-crypto for React Native compatibility
- */
-async function sha256(message: string): Promise<string> {
-  return await Crypto.digestStringAsync(
-    Crypto.CryptoDigestAlgorithm.SHA256,
-    message,
-  );
-}
-
-/**
  * Sign in with Google using native Google Sign-In SDK + Supabase signInWithIdToken.
- * A per-attempt nonce is generated, hashed, and passed to both Google and Supabase
- * so Supabase can verify the token without a custom Edge Function.
+ * The Google-issued ID token is passed directly to Supabase, which verifies it
+ * against the configured Google client IDs.
  */
 export async function signInWithGoogle(): Promise<OAuthResult> {
   try {
@@ -274,16 +247,11 @@ export async function signInWithGoogle(): Promise<OAuthResult> {
       };
     }
 
-    // Generate a fresh nonce for this sign-in attempt
-    const rawNonce = generateNonce();
-    const hashedNonce = await sha256(rawNonce);
-
-    // Configure with the hashed nonce so Google embeds it in the ID token
-    const config: Parameters<typeof GoogleSignin.configure>[0] & { iosClientId?: string; nonce?: string } = {
+    // Configure native Google Sign-In
+    const config: Parameters<typeof GoogleSignin.configure>[0] & { iosClientId?: string } = {
       webClientId,
       scopes: ["profile", "email"],
       offlineAccess: true,
-      nonce: hashedNonce,
     };
     if (Platform.OS === "ios" && process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID) {
       config.iosClientId = process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID;
@@ -302,11 +270,9 @@ export async function signInWithGoogle(): Promise<OAuthResult> {
       return { success: false, error: "No ID token received from Google" };
     }
 
-    // Supabase verifies sha256(rawNonce) matches the nonce embedded in idToken
     const { error } = await supabase.auth.signInWithIdToken({
       provider: "google",
       token: idToken,
-      nonce: rawNonce,
     });
 
     if (error) {

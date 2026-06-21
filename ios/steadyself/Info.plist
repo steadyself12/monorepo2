@@ -28,12 +28,19 @@
         <key>CFBundleURLSchemes</key>
         <array>
           <string>com.steadyselforg.steadyself</string>
+          <string>steadyself</string>
         </array>
       </dict>
       <dict>
         <key>CFBundleURLSchemes</key>
         <array>
           <string>exp+steadyself</string>
+        </array>
+      </dict>
+      <dict>
+        <key>CFBundleURLSchemes</key>
+        <array>
+          <string>com.googleusercontent.apps.435419258136-g4e8qbp0l7rkjsthhn5nju7ro93rto82</string>
         </array>
       </dict>
     </array>
