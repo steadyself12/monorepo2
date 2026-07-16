@@ -35,7 +35,6 @@ export type {
 
 // Notifications service
 export * from "./notifications";
-export { useNotifications } from "./notifications/useNotifications";
 export type {
   NotificationPreferences,
   NotificationType,

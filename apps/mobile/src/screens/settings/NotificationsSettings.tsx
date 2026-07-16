@@ -17,7 +17,6 @@ import {
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
 import {
-  scheduleNotifications,
   checkPermissions,
   requestPermissions,
   NotificationPreferences,
@@ -31,8 +30,8 @@ export interface NotificationsSettingsProps {
   preferences?: NotificationPreferences;
   /** Called when back button is pressed */
   onBack?: () => void;
-  /** Called when preferences change */
-  onPreferencesChange?: (preferences: NotificationPreferences) => void;
+  /** Called when preferences change — should throw on failure so the toggle can be reverted */
+  onPreferencesChange?: (preferences: NotificationPreferences) => Promise<void> | void;
 }
 
 // ============================================
@@ -99,9 +98,7 @@ export const NotificationsSettings: React.FC<NotificationsSettingsProps> = ({
     key: keyof NotificationPreferences,
     value: boolean,
   ) => {
-    const newPreferences = { ...preferences, [key]: value };
-
-    // If enabling a notification and no permission, request it
+    // If enabling a notification and no permission, request it first
     if (value === true && hasPermission === false) {
       const granted = await requestPermissions();
       setHasPermission(granted);
@@ -111,19 +108,23 @@ export const NotificationsSettings: React.FC<NotificationsSettingsProps> = ({
           "Please enable notifications in your device settings to receive reminders.",
           [{ text: "OK" }],
         );
-        return; // Don't update preference if permission denied
+        return;
       }
     }
 
-    setPreferences(newPreferences);
-    onPreferencesChange?.(newPreferences);
+    const previousPreferences = preferences;
+    const newPreferences = { ...preferences, [key]: value };
 
-    // Schedule or cancel notifications based on new preferences
+    // Optimistic update
+    setPreferences(newPreferences);
+
     try {
-      await scheduleNotifications(newPreferences);
+      await onPreferencesChange?.(newPreferences);
     } catch (error) {
+      // Revert toggle if saving or scheduling failed
+      setPreferences(previousPreferences);
       if (__DEV__) {
-        console.error("Failed to update notification schedule:", error);
+        console.error("Failed to update notification preference:", error);
       }
     }
   };

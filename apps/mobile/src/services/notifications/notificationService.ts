@@ -134,6 +134,13 @@ const STEADY_PLAN_MESSAGES = [
   },
 ];
 
+// Central config — change times or messages here without touching scheduling logic
+const NOTIFICATION_CONFIG = {
+  dailyCheckIn:    { hour: 8,  minute: 0,  messages: DAILY_CHECKIN_MESSAGES },
+  groundingPrompt: { hour: 14, minute: 0,  messages: GROUNDING_PROMPTS },
+  steadyPlan:      { hour: 19, minute: 0,  messages: STEADY_PLAN_MESSAGES },
+} satisfies Record<NotificationType, { hour: number; minute: number; messages: { title: string; body: string }[] }>;
+
 // ============================================
 // CONFIGURE NOTIFICATION HANDLER
 // ============================================
@@ -154,6 +161,22 @@ export const configureNotificationHandler = () => {
 };
 
 // ============================================
+// ANDROID CHANNEL
+// ============================================
+
+// Must be called on every launch — not just when permission is newly granted
+const ensureAndroidChannel = async (): Promise<void> => {
+  if (Platform.OS === "android") {
+    await Notifications.setNotificationChannelAsync("default", {
+      name: "steadyself Notifications",
+      importance: Notifications.AndroidImportance.HIGH,
+      vibrationPattern: [0, 250, 250, 250],
+      lightColor: "#9D8DFF",
+    });
+  }
+};
+
+// ============================================
 // PERMISSION HANDLING
 // ============================================
 
@@ -162,23 +185,20 @@ export const configureNotificationHandler = () => {
  * Returns true if permissions were granted
  */
 export const requestPermissions = async (): Promise<boolean> => {
-  // Check if we're on a physical device
   if (!Device.isDevice) {
     if (__DEV__) {
       console.log("Notifications not available on simulator/emulator");
     }
-    // Return true for simulators to allow testing flow
     return true;
   }
 
-  // Check existing permissions
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
 
   if (existingStatus === "granted") {
+    await ensureAndroidChannel();
     return true;
   }
 
-  // Request permission
   const { status } = await Notifications.requestPermissionsAsync();
 
   if (status !== "granted") {
@@ -188,16 +208,7 @@ export const requestPermissions = async (): Promise<boolean> => {
     return false;
   }
 
-  // Configure Android notification channel
-  if (Platform.OS === "android") {
-    await Notifications.setNotificationChannelAsync("default", {
-      name: "steadyself Notifications",
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: "#9D8DFF", // Purple accent color
-    });
-  }
-
+  await ensureAndroidChannel();
   return true;
 };
 
@@ -214,35 +225,6 @@ export const checkPermissions = async (): Promise<boolean> => {
 // ============================================
 
 /**
- * Parse time string to hours and minutes
- * @param timeStr Format: "9:00am" or "2:30pm"
- */
-const parseTime = (
-  timeStr: string | undefined,
-): { hours: number; minutes: number } => {
-  if (!timeStr) {
-    return { hours: 8, minutes: 0 }; // Default to 8:00 AM
-  }
-
-  const match = timeStr.toLowerCase().match(/(\d{1,2}):(\d{2})(am|pm)/);
-  if (!match) {
-    return { hours: 8, minutes: 0 }; // Default to 8:00 AM
-  }
-
-  let hours = parseInt(match[1], 10);
-  const minutes = parseInt(match[2], 10);
-  const period = match[3];
-
-  if (period === "pm" && hours !== 12) {
-    hours += 12;
-  } else if (period === "am" && hours === 12) {
-    hours = 0;
-  }
-
-  return { hours, minutes };
-};
-
-/**
  * Get the next message index for a notification type (cycles through all messages)
  */
 const getNextMessageIndex = async (
@@ -253,13 +235,9 @@ const getNextMessageIndex = async (
     const stored = await AsyncStorage.getItem(MESSAGE_INDEX_STORAGE_KEY);
     const indices = stored ? JSON.parse(stored) : {};
 
-    // Get current index, default to -1 (so first call returns 0)
     const currentIndex = indices[type] ?? -1;
-
-    // Calculate next index (cycles back to 0 after reaching end)
     const nextIndex = (currentIndex + 1) % messagesLength;
 
-    // Save the new index
     indices[type] = nextIndex;
     await AsyncStorage.setItem(
       MESSAGE_INDEX_STORAGE_KEY,
@@ -271,7 +249,6 @@ const getNextMessageIndex = async (
     if (__DEV__) {
       console.error("Failed to get/save message index:", error);
     }
-    // Fallback to random if storage fails
     return Math.floor(Math.random() * messagesLength);
   }
 };
@@ -297,7 +274,6 @@ const scheduleDailyNotification = async (
   messages: Array<{ title: string; body: string }>,
 ): Promise<string | null> => {
   try {
-    // Get next message in rotation (cycles through all messages)
     const message = await getNextMessage(type, messages);
 
     const identifier = await Notifications.scheduleNotificationAsync({
@@ -321,53 +297,6 @@ const scheduleDailyNotification = async (
     }
     return null;
   }
-};
-
-/**
- * Schedule grounding prompts throughout the day
- * Schedules 3 prompts at different times, cycling through messages
- */
-const scheduleGroundingPrompts = async (): Promise<string[]> => {
-  const identifiers: string[] = [];
-
-  // Schedule 3 prompts during waking hours
-  const hours = [10, 14, 18]; // 10am, 2pm, 6pm
-
-  for (let i = 0; i < hours.length; i++) {
-    try {
-      // Get next message in rotation (cycles through all messages)
-      const message = await getNextMessage(
-        "groundingPrompt",
-        GROUNDING_PROMPTS,
-      );
-      const randomMinute = Math.floor(Math.random() * 60);
-
-      const identifier = await Notifications.scheduleNotificationAsync({
-        content: {
-          title: message.title,
-          body: message.body,
-          data: {
-            type: "groundingPrompt" as NotificationType,
-            action: "open_app",
-          },
-          sound: "default",
-        },
-        trigger: {
-          type: Notifications.SchedulableTriggerInputTypes.DAILY,
-          hour: hours[i],
-          minute: randomMinute,
-        },
-      });
-
-      identifiers.push(identifier);
-    } catch (error) {
-      if (__DEV__) {
-        console.error("Failed to schedule grounding prompt:", error);
-      }
-    }
-  }
-
-  return identifiers;
 };
 
 /**
@@ -417,7 +346,7 @@ const cancelNotificationsByType = async (type: NotificationType) => {
   for (const id of identifiers) {
     try {
       await Notifications.cancelScheduledNotificationAsync(id);
-    } catch (error) {
+    } catch {
       // Notification might already be cancelled
     }
   }
@@ -430,7 +359,8 @@ const cancelNotificationsByType = async (type: NotificationType) => {
 // ============================================
 
 /**
- * Schedule all notifications based on preferences
+ * Schedule all notifications based on preferences.
+ * Schedules exactly 3 notifications/day (1 per type) when all enabled.
  */
 export const scheduleNotifications = async (
   preferences: NotificationPreferences,
@@ -443,46 +373,27 @@ export const scheduleNotifications = async (
     return;
   }
 
-  // Daily Check-ins - 8am every morning
-  if (preferences.dailyCheckIns) {
-    await cancelNotificationsByType("dailyCheckIn");
-    const identifier = await scheduleDailyNotification(
-      "dailyCheckIn",
-      8, // 8 AM
-      0,
-      DAILY_CHECKIN_MESSAGES,
-    );
-    if (identifier) {
-      await saveNotificationIdentifiers("dailyCheckIn", [identifier]);
-    }
-  } else {
-    await cancelNotificationsByType("dailyCheckIn");
-  }
+  const prefMap: Record<NotificationType, boolean> = {
+    dailyCheckIn: preferences.dailyCheckIns,
+    groundingPrompt: preferences.groundingPrompts,
+    steadyPlan: preferences.mySteadyPlan,
+  };
 
-  // Grounding Prompts - multiple times throughout the day
-  if (preferences.groundingPrompts) {
-    await cancelNotificationsByType("groundingPrompt");
-    const identifiers = await scheduleGroundingPrompts();
-    await saveNotificationIdentifiers("groundingPrompt", identifiers);
-  } else {
-    await cancelNotificationsByType("groundingPrompt");
-  }
-
-  // My Steady Plan - evening reminder
-  if (preferences.mySteadyPlan) {
-    await cancelNotificationsByType("steadyPlan");
-    // Schedule for evening (7pm) to remind about daily practice
-    const identifier = await scheduleDailyNotification(
-      "steadyPlan",
-      19, // 7 PM
-      0,
-      STEADY_PLAN_MESSAGES,
-    );
-    if (identifier) {
-      await saveNotificationIdentifiers("steadyPlan", [identifier]);
+  const types = Object.keys(NOTIFICATION_CONFIG) as NotificationType[];
+  for (const type of types) {
+    const config = NOTIFICATION_CONFIG[type];
+    await cancelNotificationsByType(type);
+    if (prefMap[type]) {
+      const identifier = await scheduleDailyNotification(
+        type,
+        config.hour,
+        config.minute,
+        config.messages,
+      );
+      if (identifier) {
+        await saveNotificationIdentifiers(type, [identifier]);
+      }
     }
-  } else {
-    await cancelNotificationsByType("steadyPlan");
   }
 };
 
@@ -562,10 +473,8 @@ export const clearBadge = async (): Promise<void> => {
  * Call this once at app startup
  */
 export const initializeNotifications = async (): Promise<void> => {
-  // Configure notification handler
   configureNotificationHandler();
-
-  // Clear badge on app open
+  await ensureAndroidChannel();
   await clearBadge();
 };
 

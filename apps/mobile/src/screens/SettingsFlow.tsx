@@ -265,23 +265,17 @@ export const SettingsFlow: React.FC<SettingsFlowProps> = ({
     groundingPrompts: boolean;
     mySteadyPlan: boolean;
   }) => {
-    try {
-      // Save to backend
-      await updatePreferences({
-        dailyCheckinEnabled: prefs.dailyCheckIns,
-        groundingPromptsEnabled: prefs.groundingPrompts,
-        steadyPlanEnabled: prefs.mySteadyPlan,
-      });
+    // Save to backend — throws on failure so NotificationsSettings can revert the toggle
+    await updatePreferences({
+      dailyCheckinEnabled: prefs.dailyCheckIns,
+      groundingPromptsEnabled: prefs.groundingPrompts,
+      steadyPlanEnabled: prefs.mySteadyPlan,
+    });
 
-      // Schedule/cancel notifications based on new preferences
-      const hasPermission = await checkPermissions();
-      if (hasPermission) {
-        await scheduleNotifications(prefs);
-      }
-    } catch (error) {
-      if (__DEV__) {
-        console.error("Failed to update preferences:", error);
-      }
+    // Schedule/cancel notifications based on new preferences
+    const hasPermission = await checkPermissions();
+    if (hasPermission) {
+      await scheduleNotifications(prefs);
     }
   };
 
