@@ -1,6 +1,7 @@
 {
   "name": "steadyself",
   "private": true,
+  "main": "apps/mobile/index.ts",
   "packageManager": "pnpm@10.0.0",
   "pnpm": {
     "overrides": {
@@ -11,8 +12,8 @@
     "build": "turbo build",
     "dev": "turbo run dev --parallel",
     "lint": "eslint .",
-    "android": "expo run:android",
-    "ios": "expo run:ios",
+    "android": "SENTRY_DISABLE_AUTO_UPLOAD=true expo run:android",
+    "ios": "SENTRY_DISABLE_AUTO_UPLOAD=true expo run:ios",
     "postinstall": "node scripts/fix-expo-symlinks.js"
   },
   "devDependencies": {

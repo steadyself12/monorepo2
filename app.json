@@ -1,5 +1,6 @@
 {
   "expo": {
+    "scheme": "steadyself",
     "extra": {
       "eas": {
         "projectId": "a2b2db78-9d4d-4968-bd0d-3243f3b77716"
@@ -10,8 +11,13 @@
     },
     "ios": {
       "bundleIdentifier": "com.steadyself.app",
+      "usesAppleSignIn": true,
       "infoPlist": {
-        "ITSAppUsesNonExemptEncryption": false
+        "NSSpeechRecognitionUsageDescription": "steadyself uses speech recognition to allow you to speak with Samsara, your mental health companion.",
+        "NSMicrophoneUsageDescription": "steadyself needs microphone access so you can speak with Samsara during voice sessions.",
+        "NSPhotoLibraryUsageDescription": "steadyself allows you to save and share inspirational quotes as images.",
+        "ITSAppUsesNonExemptEncryption": false,
+        "UIBackgroundModes": ["remote-notification", "audio"]
       }
     },
     "plugins": [

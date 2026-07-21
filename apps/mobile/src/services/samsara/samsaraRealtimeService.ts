@@ -247,7 +247,6 @@ class SamsaraRealtimeService {
       this.ws = new WebSocket(wsUrl, [
         "realtime",
         `openai-insecure-api-key.${token}`,
-        "openai-beta.realtime-v1",
       ]);
 
       this.ws.onopen = () => {
