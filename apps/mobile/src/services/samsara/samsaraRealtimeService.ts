@@ -304,11 +304,14 @@ class SamsaraRealtimeService {
           if (__DEV__) console.log("[RealtimeVoice] Session configured");
           break;
 
+        // GA renamed these events: response.audio_transcript.* -> response.output_audio_transcript.*
         case "response.audio_transcript.delta":
+        case "response.output_audio_transcript.delta":
           this.currentAssistantText += msg.delta || "";
           break;
 
         case "response.audio_transcript.done":
+        case "response.output_audio_transcript.done":
           if (msg.transcript) {
             if (__DEV__)
               console.log(
@@ -329,7 +332,9 @@ class SamsaraRealtimeService {
           this.currentAssistantText = "";
           break;
 
+        // GA renamed these events: response.audio.* -> response.output_audio.*
         case "response.audio.delta":
+        case "response.output_audio.delta":
           if (msg.delta) {
             if (this.useStreamingPlayback) {
               // STREAMING MODE: Play chunks immediately as they arrive
@@ -347,6 +352,7 @@ class SamsaraRealtimeService {
           break;
 
         case "response.audio.done":
+        case "response.output_audio.done":
           if (this.useStreamingPlayback) {
             // STREAMING MODE: Just mark as done, audio already playing
             if (__DEV__) console.log("[RealtimeVoice] AI response streaming complete");
@@ -397,6 +403,12 @@ class SamsaraRealtimeService {
         case "error":
           if (__DEV__)
             console.error("[RealtimeVoice] API Error:", msg.error?.message);
+          this.onStatusChange?.(SessionStatus.ERROR);
+          break;
+
+        default:
+          if (__DEV__)
+            console.warn("[RealtimeVoice] Unhandled event type:", msg.type);
           break;
       }
     } catch (error) {
@@ -411,8 +423,13 @@ class SamsaraRealtimeService {
     this.sendEvent({
       type: "session.update",
       session: {
-        modalities: ["text", "audio"],
-        voice: "shimmer", // Soft, calming female voice (matches backend)
+        // GA Realtime API (gpt-realtime-2.1): `type` is required; the old
+        // `modalities` field is now `output_modalities` (only ["audio"] or
+        // ["text"], not both); voice/formats/turn_detection/transcription moved
+        // under a nested `audio` object; and audio format values are now
+        // "audio/pcm" (was "pcm16"). See `audio` block below.
+        type: "realtime",
+        output_modalities: ["audio"],
         instructions: `You are Samsara, a live voice companion guiding a 5-minute anxiety protocol.
 
 CRITICAL RULES:
@@ -522,16 +539,21 @@ ONLY say goodbye after "[SYSTEM: wrap up]".
 IF USER INTERRUPTS: Stop, acknowledge, respond, continue.
 
 SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about your safety. Please contact emergency services right away." Then stop speaking.`,
-        input_audio_format: "pcm16",
-        output_audio_format: "pcm16",
-        input_audio_transcription: {
-          model: "whisper-1",
-        },
-        turn_detection: {
-          type: "server_vad",
-          threshold: 0.7, // Higher threshold to reduce echo/false interrupts
-          prefix_padding_ms: 300,
-          silence_duration_ms: 600,
+        audio: {
+          input: {
+            format: { type: "audio/pcm", rate: 24000 }, // 24kHz, matches recorder
+            transcription: { model: "whisper-1" },
+            turn_detection: {
+              type: "server_vad",
+              threshold: 0.7, // Higher threshold to reduce echo/false interrupts
+              prefix_padding_ms: 300,
+              silence_duration_ms: 600,
+            },
+          },
+          output: {
+            format: { type: "audio/pcm", rate: 24000 },
+            voice: "shimmer", // Soft, calming female voice (matches backend)
+          },
         },
       },
     });
@@ -746,7 +768,9 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
 
     this.sendEvent({
       type: "response.create",
-      response: { modalities: ["text", "audio"] },
+      // GA Realtime API rejects `response.modalities`; the session already
+      // sets output_modalities ["audio"] + voice, so a bare response.create
+      // uses those session defaults.
     });
 
     // Fallback: if AI doesn't respond within 15 seconds, force complete
@@ -782,7 +806,9 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
 
     this.sendEvent({
       type: "response.create",
-      response: { modalities: ["text", "audio"] },
+      // GA Realtime API rejects `response.modalities`; the session already
+      // sets output_modalities ["audio"] + voice, so a bare response.create
+      // uses those session defaults.
     });
   }
 

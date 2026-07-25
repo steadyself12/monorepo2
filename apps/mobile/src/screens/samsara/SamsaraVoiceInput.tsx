@@ -140,11 +140,11 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     };
   }, [isAvailable]);
 
-  // Handle close
+  // Handle close (X button) - end session immediately and go to post-session feedback
   const handleClose = useCallback(() => {
     disconnect();
-    onClose?.();
-  }, [disconnect, onClose]);
+    onComplete?.();
+  }, [disconnect, onComplete]);
 
   // Handle help - show helpline modal (session continues in background)
   const handleHelp = useCallback(() => {

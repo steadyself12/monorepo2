@@ -66,9 +66,15 @@ serve(async (req) => {
       throw new Error("OPENAI_API_KEY not configured");
     }
 
-    // Request ephemeral token from OpenAI
+    // Request an ephemeral client secret from OpenAI Realtime API.
+    // NOTE: The /v1/realtime/sessions endpoint was removed at GA; the current
+    // endpoint is /v1/realtime/client_secrets. We mint a minimal session here
+    // (just model + voice); the mobile client sends a full `session.update`
+    // over the WebSocket with instructions, transcription, and turn_detection,
+    // so those don't need to be set server-side.
+    const REALTIME_MODEL = "gpt-realtime-2.1"; // GA realtime model (gpt-4o-mini-realtime-preview is deprecated)
     const response = await fetch(
-      "https://api.openai.com/v1/realtime/sessions",
+      "https://api.openai.com/v1/realtime/client_secrets",
       {
         method: "POST",
         headers: {
@@ -76,17 +82,17 @@ serve(async (req) => {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({
-          model: "gpt-4o-mini-realtime-preview",
-          voice: "shimmer", // Soft, gentle calming female voice (Options: alloy, ash, ballad, coral, echo, sage, shimmer, verse)
-          instructions: SAMSARA_INSTRUCTIONS,
-          input_audio_transcription: {
-            model: "whisper-1",
-          },
-          turn_detection: {
-            type: "server_vad",
-            threshold: 0.7, // Higher threshold to reduce echo detection
-            prefix_padding_ms: 300,
-            silence_duration_ms: 600,
+          session: {
+            type: "realtime",
+            model: REALTIME_MODEL,
+            audio: {
+              output: {
+                // Soft, gentle calming female voice.
+                // GA voices: marin, cedar (recommended). Legacy: alloy, ash,
+                // ballad, coral, echo, sage, shimmer, verse.
+                voice: "shimmer",
+              },
+            },
           },
         }),
       },
@@ -98,15 +104,17 @@ serve(async (req) => {
       throw new Error(`OpenAI API error: ${response.status}`);
     }
 
-    const session = await response.json();
+    // /v1/realtime/client_secrets returns the ephemeral key at `value` (not
+    // nested under client_secret). The mobile app reads `token` and `model`.
+    const data = await response.json();
 
     return new Response(
       JSON.stringify({
-        token: session.client_secret?.value,
-        expires_at: session.client_secret?.expires_at,
-        session_id: session.id,
-        model: session.model,
-        voice: session.voice,
+        token: data.value,
+        expires_at: data.expires_at,
+        session_id: data.session?.id,
+        model: data.session?.model || REALTIME_MODEL,
+        voice: data.session?.audio?.output?.voice || "shimmer",
       }),
       { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } },
     );
