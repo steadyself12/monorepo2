@@ -76,6 +76,7 @@ class SamsaraRealtimeService {
   private sessionTimer: ReturnType<typeof setTimeout> | null = null;
   private wrapUpTimer: ReturnType<typeof setTimeout> | null = null;
   private isSessionEnding = false;
+  private isEmergencyEnding = false; // Guard: emergency disconnect already scheduled
   private isSessionCompleting = false;
   private hasReachedCognitivePhase = false;
   private cognitivePhaseStartTime: number = 0;
@@ -1692,19 +1693,35 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
       (phrase) => lowerTranscript.includes(phrase),
     );
 
-    if (hasEmergencyPhrase) {
-      if (__DEV__)
-        console.log(
-          "[RealtimeVoice] Emergency content detected - ending session",
-        );
+    // Ignore if no emergency phrase, or if a disconnect is already scheduled
+    // (the AI may emit the crisis line across multiple response events).
+    if (!hasEmergencyPhrase || this.isEmergencyEnding) return;
 
-      // Let the current audio finish playing, then exit
-      setTimeout(async () => {
-        const callback = this.onEmergencyDetected;
-        await this.disconnect();
-        callback?.();
-      }, 3000); // Wait 3 seconds for AI to finish speaking
-    }
+    this.isEmergencyEnding = true;
+    if (__DEV__)
+      console.log(
+        "[RealtimeVoice] Emergency content detected - letting AI finish crisis message, then ending session",
+      );
+
+    // Let the AI FINISH speaking the crisis resources before disconnecting,
+    // so the user hears the full message (e.g. "Please contact emergency
+    // services right away. You don't have to face this alone..."). A fixed
+    // 3s timeout was cutting it mid-sentence. Poll playback state instead,
+    // then a small buffer, then disconnect + fire the emergency callback.
+    setTimeout(async () => {
+      let waitTime = 0;
+      const maxWait = 12000;
+      while (this.isPlayingAudio && this.isConnected && waitTime < maxWait) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        waitTime += 200;
+      }
+      // Small buffer so the final syllable fully plays.
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const callback = this.onEmergencyDetected;
+      await this.disconnect();
+      callback?.();
+    }, 300);
   }
 
   /**
@@ -1941,6 +1958,7 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
     this.lastFileSize = 0;
     this.isUserSpeaking = false;
     this.hasActiveResponse = false;
+    this.isEmergencyEnding = false;
     this.hasReachedCognitivePhase = false;
     this.cognitivePhaseStartTime = 0;
     this.hasExtendedSession = false;
@@ -2026,14 +2044,13 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
     this.flushAudioQueue();
     this.currentAssistantText = "";
 
-    // 6. Cancel any in-flight server response and close the socket so the
-    //    server stops streaming more audio. sendEvent no-ops once ws is null.
+    // 6. Close the socket so the server stops streaming more audio. We do NOT
+    //    send response.cancel here: closing the WebSocket terminates the
+    //    realtime session server-side, and sending cancel when no response is
+    //    active (common — the server finishes a response before local playback
+    //    of the tail ends) is rejected with "Cancellation failed: no active
+    //    response found". sendEvent no-ops once ws is null.
     if (this.ws) {
-      try {
-        this.sendEvent({ type: "response.cancel" });
-      } catch {
-        // Ignore
-      }
       try {
         this.ws.close();
       } catch {
