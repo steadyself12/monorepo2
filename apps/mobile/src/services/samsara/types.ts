@@ -30,6 +30,34 @@ export interface AudioConfig {
   channels: number;
 }
 
+/**
+ * Breathing visual phases. Driven by a clock in samsaraRealtimeService
+ * (startBreathingSequence) whose structure comes from prompt.md; the orb
+ * expands on inhale, freezes large on hold, contracts on exhale, and freezes
+ * small on holdEmpty (box breathing's 2nd hold — lungs empty). 'ready' is the
+ * pre-breath hold: after the user confirms "yes" to "Are you ready?", the orb
+ * contracts small to signal breathing is about to begin, then expands on the
+ * first inhale.
+ */
+export type BreathingPhase = 'inhale' | 'hold' | 'exhale' | 'holdEmpty' | 'ready';
+
+/**
+ * Breathing pattern Samsara is guiding. '4-7-8' = inhale 4 / hold 7 / exhale 8;
+ * 'box' = 4 counts each side (in / hold-full / out / hold-empty). Determines
+ * per-phase count totals.
+ */
+export type BreathingPattern = '4-7-8' | 'box';
+
+/** Per-pattern count totals for each phase (number of spoken counts). 'ready'
+ * has no counts — it's a holding state, not a clock-driven phase. */
+export const BREATHING_PHASE_TOTALS: Record<
+  BreathingPattern,
+  Record<BreathingPhase, number>
+> = {
+  '4-7-8': { inhale: 4, hold: 7, exhale: 8, holdEmpty: 0, ready: 0 },
+  box: { inhale: 4, hold: 4, exhale: 4, holdEmpty: 4, ready: 0 },
+};
+
 export interface SamsaraMessage {
   id: string;
   role: 'user' | 'model';
@@ -45,6 +73,17 @@ export interface SamsaraVoiceState {
   transcriptions: TranscriptionEntry[];
   liveUpdate: LiveUpdate;
   error: string | null;
+  // Guided-breathing visual state. When breathingActive is true, the voice
+  // screen slowly crossfades the idle Samsara orb into guided-breathing mode:
+  // the same ActiveSamsaraOrb expands on inhale, holds, and contracts on
+  // exhale, driven by breathingPhase + breathingTotal (no count numbers
+  // shown). breathingActive flips on when Samsara says "Let's breathe
+  // together. Nice and slow."
+  breathingActive: boolean;
+  breathingPhase: BreathingPhase | null;
+  breathingPattern: BreathingPattern | null;
+  breathingCount: number;
+  breathingTotal: number;
 }
 
 export interface SamsaraTextState {

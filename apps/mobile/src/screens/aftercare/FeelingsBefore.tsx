@@ -14,6 +14,7 @@ import {
   GradientBackground,
   Typography,
   ArrowRightIcon,
+  XMarkIcon,
 } from '../../primitives';
 import { IconButton } from '../../components/IconButton';
 import { ProgressBar } from '../../components/ProgressBar';
@@ -25,6 +26,8 @@ import { Slider } from '../../components/Slider';
 export interface FeelingsBeforeProps {
   /** Called when user submits their feeling */
   onNext?: (value: number) => void;
+  /** Called when the user taps the close (X) button */
+  onClose?: () => void;
   /** Current step in the flow (1-indexed) */
   currentStep?: number;
   /** Total steps in the flow */
@@ -36,6 +39,7 @@ export interface FeelingsBeforeProps {
 // ============================================
 export const FeelingsBefore: React.FC<FeelingsBeforeProps> = ({
   onNext,
+  onClose,
   currentStep = 1,
   totalSteps = 3,
 }) => {
@@ -47,9 +51,15 @@ export const FeelingsBefore: React.FC<FeelingsBeforeProps> = ({
 
   return (
     <Screen>
-      {/* Header with Progress */}
+      {/* Header with Progress + close button */}
       <Row align="center" justify="space-between" px="default" py="xxs">
-        <Box width={48} height={48} />
+        <IconButton
+          icon={<XMarkIcon />}
+          variant="ghost"
+          size="medium"
+          onPress={onClose}
+          accessibilityLabel="Close"
+        />
         <ProgressBar
           totalSteps={totalSteps}
           currentStep={currentStep}

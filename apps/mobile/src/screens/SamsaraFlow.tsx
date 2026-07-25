@@ -280,6 +280,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
           <FeelingsBefore
             currentStep={1}
             totalSteps={3}
+            onClose={handleClose}
             onNext={async (value) => {
               setFeelingBefore(value);
               track("Aftercare_FeelingRated", { type: "before", rating: value });

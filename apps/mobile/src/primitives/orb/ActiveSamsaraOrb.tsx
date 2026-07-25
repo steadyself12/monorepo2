@@ -33,11 +33,41 @@ import Animated, {
 // ============================================
 export type ActiveSamsaraOrbSize = "sm" | "md" | "lg" | "xl";
 
+/**
+ * Guided-breathing phase. When provided, the orb's scale is driven by the
+ * phase (expand on inhale, hold, minimize on exhale) instead of the default
+ * auto-breathing loop. `holdEmpty` (box breathing's 2nd hold) pins the orb
+ * small. `ready` is the pre-breath cue: after the user confirms "yes" to "Are
+ * you ready?", the orb contracts smaller than ambient to signal breathing is
+ * about to begin, then expands on the first inhale. Kept as a local string
+ * union so the primitives layer does not depend on the services layer.
+ */
+export type BreathingOrbPhase =
+  | "inhale"
+  | "hold"
+  | "exhale"
+  | "holdEmpty"
+  | "ready";
+
 export interface ActiveSamsaraOrbProps {
   isListening?: boolean;
   /** Preset size or custom numeric size in pixels */
   size?: ActiveSamsaraOrbSize | number;
   style?: ViewStyle;
+  /**
+   * When set, the orb switches to guided-breathing mode: it smoothly EXPANDS
+   * (min→max) over the inhale duration, FREEZES at max on "hold", CONTRACTS
+   * (max→min) over the exhale duration, and FREEZES at min on "holdEmpty". The
+   * phase duration is breathingTotal × BREATHING_COUNT_MS, so the orb tracks
+   * prompt.md's "2 seconds per count" cadence on a clock (not per spoken
+   * number). When null/undefined, the orb uses its default ambient breathing
+   * loop.
+   */
+  breathingPhase?: BreathingOrbPhase | null;
+  /** Number of counts Samsara has spoken in the current phase (unused by the orb now). */
+  breathingCount?: number;
+  /** Total counts for the current phase (4/7/8 for 4-7-8, 4 each for box). */
+  breathingTotal?: number;
 }
 
 const sizeConfig: Record<ActiveSamsaraOrbSize, number> = {
@@ -46,6 +76,31 @@ const sizeConfig: Record<ActiveSamsaraOrbSize, number> = {
   lg: 450,
   xl: 500,
 };
+
+/** Resolve a preset or numeric size to pixels. */
+export function resolveActiveOrbSize(
+  size: ActiveSamsaraOrbSize | number,
+): number {
+  return typeof size === "number" ? size : sizeConfig[size];
+}
+
+// Guided-breathing scale range. Inhale tweens min -> max over the phase
+// duration, hold pins at max, exhale tweens max -> min, holdEmpty pins at min.
+// The range is intentionally wide so the contraction (esp. the long 4-7-8
+// exhale, 8 counts × 2s = 16s) is clearly visible — a narrow range spread over
+// 16s reads as static.
+const BREATHING_MIN_SCALE = 0.7;
+const BREATHING_MAX_SCALE = 1.25;
+// "Ready" pre-breath cue: after the user confirms "yes" to "Are you ready?",
+// the orb contracts smaller than the ambient loop (which oscillates ~0.93) to
+// signal breathing is about to begin, then expands on the first inhale. The
+// contraction is deliberately slow (~1.4s) and to a distinctly small size so
+// the "settle in" reads as a gentle easing-down, not a quick snap.
+const BREATHING_READY_SCALE = 0.55;
+const BREATHING_READY_DURATION_MS = 1400;
+// Per-count cadence from prompt.md ("COUNT VERY SLOWLY — 2 seconds per
+// number"). A phase lasts breathingTotal × this many ms.
+const BREATHING_COUNT_MS = 2000;
 
 // ============================================
 // Generate organic blob path
@@ -494,7 +549,10 @@ const SkiaActiveOrb: React.FC<SkiaActiveOrbProps> = ({
 const ActiveSamsaraOrbAnimated: React.FC<{
   size: number;
   isListening: boolean;
-}> = ({ size, isListening }) => {
+  breathingPhase?: BreathingOrbPhase | null;
+  breathingCount?: number;
+  breathingTotal?: number;
+}> = ({ size, isListening, breathingPhase, breathingCount, breathingTotal }) => {
   const scale = useSharedValue(0.93);
   const [time, setTime] = useState(0);
   const [wispOpacity, setWispOpacity] = useState(1);
@@ -506,32 +564,76 @@ const ActiveSamsaraOrbAnimated: React.FC<{
   const grainIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const fadeIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // ANDROID MEMORY FIX: Breathing animation with proper cleanup on unmount
+  // ANDROID MEMORY FIX: Breathing animation with proper cleanup on unmount.
+  // In guided-breathing mode (breathingPhase set), the scale SMOOTHLY tweens
+  // over the full phase duration (breathingTotal × BREATHING_COUNT_MS) so it
+  // tracks prompt.md's "2 seconds per count" cadence on a clock, not per
+  // spoken number: inhale tweens min -> max, hold pins at max, exhale tweens
+  // max -> min, holdEmpty pins at min. When breathingPhase is null, the
+  // ambient loop runs (also used for the inter-cycle pause).
   useEffect(() => {
     // Cancel any existing animation before starting new one
     cancelAnimation(scale);
 
-    // Start breathing animation
-    scale.value = withRepeat(
-      withSequence(
-        withTiming(1.05, {
-          duration: 1750,
-          easing: Easing.bezier(0.35, 0, 0.65, 1),
-        }),
-        withTiming(0.93, {
-          duration: 1750,
-          easing: Easing.bezier(0.35, 0, 0.65, 1),
-        }),
-      ),
-      -1,
-      false,
-    );
+    // inhale/exhale use LINEAR easing so the orb expands/contracts STEADILY
+    // across every count — an ease-in-out over the long exhale (4-7-8 = 8
+    // counts × 2s = 16s) has ~zero velocity at the start, so the orb sat
+    // apparently frozen for the first several counts ("not shrinking"). Linear
+    // makes each count visibly move the orb. The pin/settle phases (hold,
+    // holdEmpty, ready) keep a gentle ease.
+    const linearEasing = Easing.linear;
+    const easeEasing = Easing.bezier(0.35, 0, 0.65, 1);
+    const total = breathingTotal && breathingTotal > 0 ? breathingTotal : 4;
+    const phaseDuration = total * BREATHING_COUNT_MS;
+
+    if (breathingPhase === "inhale") {
+      // Expand over the inhale counts.
+      scale.value = withTiming(BREATHING_MAX_SCALE, {
+        duration: phaseDuration,
+        easing: linearEasing,
+      });
+    } else if (breathingPhase === "hold") {
+      // Freeze expanded.
+      scale.value = withTiming(BREATHING_MAX_SCALE, {
+        duration: 300,
+        easing: easeEasing,
+      });
+    } else if (breathingPhase === "exhale") {
+      // Contract over the exhale counts.
+      scale.value = withTiming(BREATHING_MIN_SCALE, {
+        duration: phaseDuration,
+        easing: linearEasing,
+      });
+    } else if (breathingPhase === "holdEmpty") {
+      // Freeze contracted (box breathing's 2nd hold — lungs empty).
+      scale.value = withTiming(BREATHING_MIN_SCALE, {
+        duration: 300,
+        easing: easeEasing,
+      });
+    } else if (breathingPhase === "ready") {
+      // Pre-breath cue: slowly contract to a small size and hold until the
+      // first inhale begins.
+      scale.value = withTiming(BREATHING_READY_SCALE, {
+        duration: BREATHING_READY_DURATION_MS,
+        easing: easeEasing,
+      });
+    } else {
+      // Ambient breathing loop (default / inter-cycle pause).
+      scale.value = withRepeat(
+        withSequence(
+          withTiming(1.05, { duration: 1750, easing: easeEasing }),
+          withTiming(0.93, { duration: 1750, easing: easeEasing }),
+        ),
+        -1,
+        false,
+      );
+    }
 
     // CRITICAL: Cancel animation on unmount to prevent memory leak
     return () => {
       cancelAnimation(scale);
     };
-  }, [scale]);
+  }, [scale, breathingPhase, breathingTotal]);
 
   // Grain animation (same as SamsaraOrb) - with proper cleanup
   useEffect(() => {
@@ -672,6 +774,9 @@ export const ActiveSamsaraOrb: React.FC<ActiveSamsaraOrbProps> = ({
   isListening = false,
   size = "lg",
   style,
+  breathingPhase = null,
+  breathingCount,
+  breathingTotal,
 }) => {
   // Support both preset sizes and custom numeric sizes
   const orbSize = typeof size === "number" ? size : sizeConfig[size];
@@ -689,7 +794,13 @@ export const ActiveSamsaraOrb: React.FC<ActiveSamsaraOrbProps> = ({
         style,
       ]}
     >
-      <ActiveSamsaraOrbAnimated size={orbSize} isListening={isListening} />
+      <ActiveSamsaraOrbAnimated
+        size={orbSize}
+        isListening={isListening}
+        breathingPhase={breathingPhase}
+        breathingCount={breathingCount}
+        breathingTotal={breathingTotal}
+      />
     </View>
   );
 };

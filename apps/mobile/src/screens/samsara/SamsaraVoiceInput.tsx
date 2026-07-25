@@ -11,7 +11,7 @@
  * - Automatic voice activity detection
  */
 import React, { useEffect, useCallback, useState, useRef } from "react";
-import { StyleSheet, Alert, Modal, Pressable, Text } from "react-native";
+import { StyleSheet, Alert, Modal, Pressable, Text, View } from "react-native";
 import { StatusBar } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
@@ -83,6 +83,14 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   const [isHolding, setIsHolding] = useState(false);
   const pressStartRef = useRef<number>(0);
   const HOLD_MIN_MS = 250; // Ignore accidental taps
+
+  // Guided-breathing orb: the service activates the orb on Samsara's breathing
+  // setup line (4-7-8) or box-breathing intro, then runs a CLOCK-driven
+  // expand -> freeze -> contract sequence whose durations come from prompt.md
+  // (4-7-8 = 4/7/8 counts, box = 4/4/4/4, 2s per count). We feed breathingPhase
+  // + breathingTotal into ActiveSamsaraOrb so it smoothly expands on inhale,
+  // freezes large on hold, contracts on exhale (and freezes small on box's
+  // holdEmpty). No count number is rendered; only the expansion/contraction.
 
   // Whether the speak button is interactive (only once the session is live)
   const canSpeak = state.status === SessionStatus.ACTIVE;
@@ -244,18 +252,23 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
         </Row>
       </SafeAreaView>
 
-      {/* Main Content - Active Orb */}
-      <Flex
-        flex={1}
-        justify="center"
-        align="center"
-        style={{ paddingTop: scaleVertical(80, 0.5, 1.3) }}
+      {/* Main Content - the Samsara orb. Idles normally until the service
+          reports a guided-breathing phase, then expands on inhale, holds
+          expanded, and contracts on exhale (no count number overlay). */}
+      <View
+        style={[
+          styles.orbStage,
+          { paddingTop: scaleVertical(80, 0.5, 1.3) },
+        ]}
       >
         <ActiveSamsaraOrb
           isListening={isActive || isHolding}
           size={getResponsiveOrbSize()}
+          breathingPhase={state.breathingActive ? state.breathingPhase : null}
+          breathingCount={state.breathingActive ? state.breathingCount : 0}
+          breathingTotal={state.breathingTotal || 4}
         />
-      </Flex>
+      </View>
 
       {/* CTAs - hold-to-speak button */}
       <Flex align="center" px="default" pt="default" pb="sm" gap="md">
@@ -326,6 +339,11 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 10,
+  },
+  orbStage: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
   },
   speakButton: {
     width: 96,

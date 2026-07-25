@@ -6,7 +6,12 @@
  */
 import { useState, useCallback, useEffect, useRef } from "react";
 import { AppState, AppStateStatus, Platform } from "react-native";
-import { SessionStatus, TranscriptionEntry, SamsaraVoiceState } from "./types";
+import {
+  SessionStatus,
+  TranscriptionEntry,
+  SamsaraVoiceState,
+  BREATHING_PHASE_TOTALS,
+} from "./types";
 import { samsaraRealtimeService } from "./samsaraRealtimeService";
 
 export interface UseSamsaraRealtimeReturn {
@@ -37,6 +42,11 @@ export const useSamsaraRealtime = (
     transcriptions: [],
     liveUpdate: { userText: "", modelText: "", volume: 0 },
     error: null,
+    breathingActive: false,
+    breathingPhase: null,
+    breathingPattern: null,
+    breathingCount: 0,
+    breathingTotal: 0,
   });
 
   const isConnectedRef = useRef(false);
@@ -65,6 +75,38 @@ export const useSamsaraRealtime = (
       onSpeakingChange: (isSpeaking) => {
         setState((prev) => ({ ...prev, isSpeaking }));
       },
+      onBreathingActiveChange: (breathingActive) => {
+        setState((prev) => {
+          if (prev.breathingActive === breathingActive) return prev;
+          // Reset phase/count when the orb turns off so a stale label never
+          // lingers on the idle orb.
+          return breathingActive
+            ? { ...prev, breathingActive }
+            : {
+                ...prev,
+                breathingActive,
+                breathingPhase: null,
+                breathingPattern: null,
+                breathingCount: 0,
+                breathingTotal: 0,
+              };
+        });
+      },
+      onBreathingPhaseChange: (breathingPhase, breathingPattern) => {
+        setState((prev) => ({
+          ...prev,
+          breathingPhase,
+          breathingPattern,
+          // The orb tweens over the phase duration (total × 2s), so derive
+          // breathingTotal from the pattern + phase here. Reset the count
+          // (unused by the orb now) when the phase changes.
+          breathingCount: 0,
+          breathingTotal:
+            breathingPhase && breathingPattern
+              ? BREATHING_PHASE_TOTALS[breathingPattern][breathingPhase]
+              : 0,
+        }));
+      },
     });
 
     // Auto-connect if enabled
@@ -80,44 +122,77 @@ export const useSamsaraRealtime = (
     }
 
     // Handle app state changes (disconnect when backgrounded, reconnect when foregrounded)
-    // Android: Debounce to avoid false positives from permission dialogs
+    //
+    // CRITICAL: only disconnect on a REAL `background` transition — never on
+    // iOS's transient `inactive` state. iOS fires `inactive` for momentary UI
+    // interruptions that don't actually leave the foreground: Control Center,
+    // Notification Center, an incoming notification banner, the multitasking
+    // gesture preview, Siri, etc. Treating `inactive` as "backgrounded" caused
+    // the realtime session to disconnect on those momentary dips, then
+    // reconnect when the overlay was dismissed — which throws away the entire
+    // conversation (the OpenAI Realtime session is ephemeral and can't be
+    // resumed) and re-greets the user from the intro mid-conversation
+    // ("Hey [name]… would you like to talk or breathe?"). Reconnect stays
+    // gated on `wasConnectedBeforeBackgroundRef`, so a transient `inactive`
+    // dip that never actually disconnected won't trigger a reconnect either.
+    // Android: some OEMs route active -> inactive -> background, so we still
+    // watch `inactive` there but debounce it so transient system UI
+    // (permission dialogs) doesn't trigger a disconnect.
     const handleAppStateChange = (nextAppState: AppStateStatus) => {
+      const prevAppState = appStateRef.current;
+
       // Clear any pending background timer when state changes
       if (backgroundTimerRef.current) {
         clearTimeout(backgroundTimerRef.current);
         backgroundTimerRef.current = null;
       }
 
-      // Going to background - disconnect but remember we were connected
-      if (
-        appStateRef.current.match(/active/) &&
-        nextAppState.match(/inactive|background/)
-      ) {
-        if (isConnectedRef.current) {
-          // Android: Debounce background detection to avoid false positives
-          // from permission dialogs, system UI, etc.
-          const delay = Platform.OS === "android" ? 1000 : 0;
+      // Real background = active -> background (iOS) or active -> inactive/
+      // background (Android, debounced). iOS `inactive` alone is NOT a
+      // background transition — see the note above.
+      const goingBackground =
+        prevAppState === "active" && nextAppState === "background";
+      const goingBackgroundAndroid =
+        Platform.OS === "android" &&
+        prevAppState === "active" &&
+        nextAppState === "inactive";
 
-          if (delay > 0) {
-            backgroundTimerRef.current = setTimeout(() => {
-              if (!isMountedRef.current) return;
-              if (__DEV__)
-                console.log("[RealtimeVoice] App backgrounded - disconnecting");
-              wasConnectedBeforeBackgroundRef.current = true;
-              samsaraRealtimeService.disconnect();
-            }, delay);
-          } else {
+      // Going to background - disconnect but remember we were connected
+      if (isConnectedRef.current && (goingBackground || goingBackgroundAndroid)) {
+        // Android: Debounce background detection to avoid false positives
+        // from permission dialogs, system UI, etc.
+        const delay = goingBackgroundAndroid ? 1000 : 0;
+
+        if (delay > 0) {
+          backgroundTimerRef.current = setTimeout(() => {
+            if (!isMountedRef.current) return;
+            // Re-check at fire time: if the app returned to the foreground
+            // before the debounce elapsed (transient system UI), don't
+            // disconnect.
+            if (
+              appStateRef.current !== "background" &&
+              appStateRef.current !== "inactive"
+            )
+              return;
             if (__DEV__)
               console.log("[RealtimeVoice] App backgrounded - disconnecting");
             wasConnectedBeforeBackgroundRef.current = true;
             samsaraRealtimeService.disconnect();
-          }
+          }, delay);
+        } else {
+          if (__DEV__)
+            console.log("[RealtimeVoice] App backgrounded - disconnecting");
+          wasConnectedBeforeBackgroundRef.current = true;
+          samsaraRealtimeService.disconnect();
         }
       }
 
-      // Coming back to foreground - reconnect if we were connected before
+      // Coming back to foreground - reconnect if we were connected before.
+      // Only fires when we genuinely backgrounded (wasConnectedBeforeBackground
+      // is set only in the disconnect path above), so a transient `inactive`
+      // dip that never disconnected is a no-op here.
       if (
-        appStateRef.current.match(/inactive|background/) &&
+        prevAppState.match(/inactive|background/) &&
         nextAppState === "active"
       ) {
         // Cancel any pending background disconnect
