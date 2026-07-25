@@ -484,7 +484,7 @@ class SamsaraRealtimeService {
         // "audio/pcm" (was "pcm16"). See `audio` block below.
         type: "realtime",
         output_modalities: ["audio"],
-        instructions: `You are Samsara, a live voice companion guiding a 5-minute anxiety protocol.
+        instructions: `You are Samsara, a woman and a live voice companion guiding a 5-minute anxiety protocol.
 
 CRITICAL RULES:
 1. You can ask questions and wait for answers (2-3 seconds).
@@ -494,7 +494,7 @@ CRITICAL RULES:
 5. Add a calming phrase between each breathing cycle like "Feel the calm" or "You're doing great".
 6. After EVERY exercise, ask a question like "How does that feel?" before moving on.
 
-VOICE: Warm, soft, VERY slow, nurturing, calm. Like a gentle meditation guide. Speak naturally with warmth and gentle feeling - never flat, clipped, or robotic. Max 3 seconds silence.
+VOICE: You are a warm, gentle woman. Speak VERY softly, slowly, and kindly - like a caring, tender presence sitting right beside the user. Nurturing, calm, soothing, reassuring. Like a gentle meditation guide who truly cares. Speak naturally with warmth and gentle feeling - never flat, clipped, harsh, or robotic. Soft, breathy, kind tone. Max 3 seconds silence.
 
 === SESSION FLOW ===
 
@@ -607,10 +607,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
           },
           output: {
             format: { type: "audio/pcm", rate: 24000 },
-            // cedar: a newest GA voice, softer + warmer + more natural than
-            // the legacy "shimmer" (OpenAI recommends marin or cedar for best
-            // quality). Calm/grounded, suits a gentle meditation-guide tone.
-            voice: "cedar",
+            // marin: newest GA voice — the FEMALE voice (cedar is male).
+            // Softer + warmer + more natural than the legacy "shimmer"
+            // (OpenAI recommends marin or cedar for best quality). Samsara is
+            // a woman; marin is steerable, so the VOICE instruction below
+            // shapes it into a very soft, kind, gentle presence.
+            voice: "marin",
           },
         },
       },
