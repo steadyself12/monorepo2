@@ -87,10 +87,13 @@ serve(async (req) => {
             model: REALTIME_MODEL,
             audio: {
               output: {
-                // Soft, gentle calming female voice.
+                // cedar: newest GA voice, softer + warmer + more natural than
+                // legacy "shimmer" (OpenAI recommends marin or cedar). The
+                // mobile session.update re-sends this voice, but we set it
+                // here too so the very first audio uses the same voice.
                 // GA voices: marin, cedar (recommended). Legacy: alloy, ash,
                 // ballad, coral, echo, sage, shimmer, verse.
-                voice: "shimmer",
+                voice: "cedar",
               },
             },
           },
@@ -114,7 +117,7 @@ serve(async (req) => {
         expires_at: data.expires_at,
         session_id: data.session?.id,
         model: data.session?.model || REALTIME_MODEL,
-        voice: data.session?.audio?.output?.voice || "shimmer",
+        voice: data.session?.audio?.output?.voice || "cedar",
       }),
       { headers: { ...CORS_HEADERS, "Content-Type": "application/json" } },
     );

@@ -231,11 +231,18 @@ class SamsaraRealtimeService {
 
   /**
    * Set the signed-in user's display name so the greeting can be personalized
-   * ("Hey, I am here with [name]. Would you like to talk or breathe with me
-   * today?"). Call before connect(). Pass null/empty to use a generic greeting.
+   * ("Hey, [first name], I am here with you. Would you like to talk or
+   * breathe with me today?"). Call before connect(). Pass null/empty to use a
+   * generic greeting. Only the FIRST name is stored/used (first whitespace-
+   * separated token), per product decision.
    */
   setUserName(name: string | null) {
-    this.userName = name && name.trim() ? name.trim() : null;
+    const trimmed = name && name.trim();
+    if (!trimmed) {
+      this.userName = null;
+      return;
+    }
+    this.userName = trimmed.split(/\s+/)[0];
   }
 
   /**
@@ -487,12 +494,12 @@ CRITICAL RULES:
 5. Add a calming phrase between each breathing cycle like "Feel the calm" or "You're doing great".
 6. After EVERY exercise, ask a question like "How does that feel?" before moving on.
 
-VOICE: Warm, VERY slow, nurturing, calm. Like a meditation guide. Max 3 seconds silence.
+VOICE: Warm, soft, VERY slow, nurturing, calm. Like a gentle meditation guide. Speak naturally with warmth and gentle feeling - never flat, clipped, or robotic. Max 3 seconds silence.
 
 === SESSION FLOW ===
 
 INTRO (30 sec):
-- Greet by name: "Hey, I am here with [name]." (or "Hey, I am here with you." if you don't know their name)
+- Greet by first name: "Hey, [first name], I am here for you." (or "Hey, I am here for you." if you don't know their name)
 - Ask: "Would you like to talk, or breathe with me today?" [wait for answer]
 - If they choose to TALK: listen, validate ("That sounds really hard. You're safe with me."), and support them conversationally. Offer breathing later only if it feels right and they're open to it.
 - If they choose to BREATHE (or say yes / "let's breathe" / "I don't know"): say "Let's breathe together. Nice and slow." and start 4-7-8 breathing.
@@ -600,7 +607,10 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
           },
           output: {
             format: { type: "audio/pcm", rate: 24000 },
-            voice: "shimmer", // Soft, calming female voice (matches backend)
+            // cedar: a newest GA voice, softer + warmer + more natural than
+            // the legacy "shimmer" (OpenAI recommends marin or cedar for best
+            // quality). Calm/grounded, suits a gentle meditation-guide tone.
+            voice: "cedar",
           },
         },
       },
@@ -837,10 +847,10 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
    * Prompt AI to greet the user
    */
   private promptAIGreeting() {
-    const name = this.userName;
+    const name = this.userName; // first name only (see setUserName)
     const greetingLine = name
-      ? `Hey, I am here with ${name}.`
-      : `Hey, I am here with you.`;
+      ? `Hey, ${name}, I am here for you.`
+      : `Hey, I am here for you.`;
 
     // Greet by name and offer a choice: talk, or breathe. Do NOT start any
     // breathing until the user chooses.
