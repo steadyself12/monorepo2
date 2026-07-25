@@ -32,6 +32,7 @@ import { Button } from "../../components/Button";
 import { MentalHealthHotlines } from "../settings/MentalHealthHotlines";
 import { useSamsaraRealtime } from "../../services/samsara/useSamsaraRealtime";
 import { SessionStatus } from "../../services/samsara/types";
+import { useUser } from "../../services/hooks/useUser";
 
 // Maximum time user can spend on helpline screen before session ends (10 seconds)
 const HELPLINE_TIMEOUT_MS = 10000;
@@ -62,10 +63,17 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     isAvailable,
     setOnComplete,
     setOnEmergencyDetected,
+    setUserName,
     beginUserTurn,
     commitUserTurn,
     cancelUserTurn,
   } = useSamsaraRealtime(false);
+
+  // Signed-in user's name — used to personalize Samsara's greeting
+  // ("Hey, I am here with [name]. Would you like to talk or breathe with me
+  // today?"). useUser caches the profile in memory, so this is usually
+  // available synchronously on first render.
+  const { profile } = useUser();
 
   // Helpline modal state
   const [showHelpline, setShowHelpline] = useState(false);
@@ -143,6 +151,14 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     state.status === SessionStatus.ACTIVE && !state.isSpeaking;
   const isConnecting = state.status === SessionStatus.CONNECTING;
   const isActive = isListening || isConnecting || state.isSpeaking;
+
+  // Push the user's display name to the service so the opening greeting is
+  // personalized. Declared BEFORE the auto-connect effect so it runs first on
+  // mount and the name is set before Samsara greets. Also re-applies on
+  // profile changes (e.g. once a fresh fetch resolves) so reconnects use it.
+  useEffect(() => {
+    setUserName(profile?.display_name ?? null);
+  }, [profile, setUserName]);
 
   // Auto-connect when screen mounts
   useEffect(() => {

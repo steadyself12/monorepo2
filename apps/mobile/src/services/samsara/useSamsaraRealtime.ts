@@ -18,6 +18,7 @@ export interface UseSamsaraRealtimeReturn {
   isAvailable: boolean;
   setOnComplete: (callback: () => void) => void;
   setOnEmergencyDetected: (callback: () => void) => void;
+  setUserName: (name: string | null) => void;
   getRemainingTime: () => number;
   // Push-to-talk: hold the speak button to capture audio, release to send.
   beginUserTurn: () => void;
@@ -200,6 +201,10 @@ export const useSamsaraRealtime = (
     samsaraRealtimeService.setOnEmergencyDetected(callback);
   }, []);
 
+  const setUserName = useCallback((name: string | null) => {
+    samsaraRealtimeService.setUserName(name);
+  }, []);
+
   const getRemainingTime = useCallback(() => {
     return samsaraRealtimeService.getRemainingTime();
   }, []);
@@ -227,6 +232,7 @@ export const useSamsaraRealtime = (
     isAvailable: samsaraRealtimeService.isVoiceAvailable(),
     setOnComplete,
     setOnEmergencyDetected,
+    setUserName,
     getRemainingTime,
     beginUserTurn,
     commitUserTurn,

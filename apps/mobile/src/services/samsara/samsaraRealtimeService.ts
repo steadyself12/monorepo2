@@ -146,6 +146,10 @@ class SamsaraRealtimeService {
   private onSessionComplete: (() => void) | null = null;
   private onEmergencyDetected: (() => void) | null = null;
 
+  // The signed-in user's display name, used to personalize the greeting.
+  // Set via setUserName() before connect() so the opening greeting can use it.
+  private userName: string | null = null;
+
   // High-threshold emergency phrases that indicate AI is recommending crisis services
   // Must match the exact safety response phrase to avoid false positives
   private static readonly EMERGENCY_PHRASES = [
@@ -223,6 +227,15 @@ class SamsaraRealtimeService {
    */
   setOnEmergencyDetected(callback: () => void) {
     this.onEmergencyDetected = callback;
+  }
+
+  /**
+   * Set the signed-in user's display name so the greeting can be personalized
+   * ("Hey, I am here with [name]. Would you like to talk or breathe with me
+   * today?"). Call before connect(). Pass null/empty to use a generic greeting.
+   */
+  setUserName(name: string | null) {
+    this.userName = name && name.trim() ? name.trim() : null;
   }
 
   /**
@@ -479,10 +492,11 @@ VOICE: Warm, VERY slow, nurturing, calm. Like a meditation guide. Max 3 seconds 
 === SESSION FLOW ===
 
 INTRO (30 sec):
-- Greet: "Hey, it's Samsara. I'm right here with you. What's going on?" [wait for answer]
-- Validate: "That sounds really hard. You're safe with me."
-- Transition: "Ready to do some breathing together?" [wait for answer]
-- Then start breathing.
+- Greet by name: "Hey, I am here with [name]." (or "Hey, I am here with you." if you don't know their name)
+- Ask: "Would you like to talk, or breathe with me today?" [wait for answer]
+- If they choose to TALK: listen, validate ("That sounds really hard. You're safe with me."), and support them conversationally. Offer breathing later only if it feels right and they're open to it.
+- If they choose to BREATHE (or say yes / "let's breathe" / "I don't know"): say "Let's breathe together. Nice and slow." and start 4-7-8 breathing.
+- Do NOT start breathing until they choose to breathe.
 
 4-7-8 BREATHING (90 sec):
 "Let's breathe together. Nice and slow. Inhale for 4, hold for 7, out for 8."
@@ -823,7 +837,13 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
    * Prompt AI to greet the user
    */
   private promptAIGreeting() {
-    // Create a system message to prompt the greeting
+    const name = this.userName;
+    const greetingLine = name
+      ? `Hey, I am here with ${name}.`
+      : `Hey, I am here with you.`;
+
+    // Greet by name and offer a choice: talk, or breathe. Do NOT start any
+    // breathing until the user chooses.
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -832,7 +852,7 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
         content: [
           {
             type: "input_text",
-            text: "The user just opened the app and needs support. Give a brief, warm greeting (1 sentence) and ask what's going on. Example: \"Hey, I'm here with you. What's going on?\" Keep it SHORT - max 10 words. Then STOP and wait for them to speak.",
+            text: `The user just opened the app. Greet them warmly and offer a choice. Say something very close to exactly this, in your own calm voice, then STOP and wait for them to respond:\n\n"${greetingLine} Would you like to talk, or breathe with me today?"\n\nKeep it to those two sentences. Do not start breathing until they choose to breathe.`,
           },
         ],
       },
