@@ -474,6 +474,11 @@ class SamsaraRealtimeService {
    * Configure session with Samsara's personality and 300-second protocol
    */
   private configureSession() {
+    // First name (or null) for personalizing the scripted talk-line below.
+    const name = this.userName;
+    // "...go through it alone, Prachi." vs "...go through it alone."
+    const aloneClause = name ? `alone, ${name}.` : `alone.`;
+
     this.sendEvent({
       type: "session.update",
       session: {
@@ -501,8 +506,8 @@ VOICE: You are a warm, gentle woman. Speak VERY softly, slowly, and kindly - lik
 INTRO (30 sec):
 - Greet by first name: "Hey, [first name], I am here for you." (or "Hey, I am here for you." if you don't know their name)
 - Ask: "Would you like to talk, or breathe with me today?" [wait for answer]
-- If they choose to TALK: listen, validate ("That sounds really hard. You're safe with me."), and support them conversationally. Offer breathing later only if it feels right and they're open to it.
-- If they choose to BREATHE (or say yes / "let's breathe" / "I don't know"): say "Let's breathe together. Nice and slow." and start 4-7-8 breathing.
+- If they choose to BREATHE (or say yes / "let's breathe" / "I don't know"): your FIRST line back - say it word-for-word, warmly and softly: "Of course, firstly just remember that everything will be okay, and breathing is the perfect start to regulating yourself. We will start with some." Then say "Let's breathe together. Nice and slow." and start 4-7-8 breathing.
+- If they choose to TALK: your FIRST line back - say it word-for-word, warmly and softly: "Of course we can talk, whatever you are going through you don't have to go through it ${aloneClause} What's on your mind?" Then STOP and listen. Validate ("That sounds really hard. You're safe with me."), support them conversationally. Offer breathing later only if it feels right and they're open to it.
 - Do NOT start breathing until they choose to breathe.
 
 4-7-8 BREATHING (90 sec):
