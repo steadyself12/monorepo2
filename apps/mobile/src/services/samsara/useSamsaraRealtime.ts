@@ -19,6 +19,10 @@ export interface UseSamsaraRealtimeReturn {
   setOnComplete: (callback: () => void) => void;
   setOnEmergencyDetected: (callback: () => void) => void;
   getRemainingTime: () => number;
+  // Push-to-talk: hold the speak button to capture audio, release to send.
+  beginUserTurn: () => void;
+  commitUserTurn: () => void;
+  cancelUserTurn: () => void;
 }
 
 export const useSamsaraRealtime = (
@@ -200,6 +204,20 @@ export const useSamsaraRealtime = (
     return samsaraRealtimeService.getRemainingTime();
   }, []);
 
+  // Push-to-talk controls (manual turn detection). The UI calls these from a
+  // hold-to-speak button's onPressIn/onPressOut handlers.
+  const beginUserTurn = useCallback(() => {
+    samsaraRealtimeService.beginUserTurn();
+  }, []);
+
+  const commitUserTurn = useCallback(() => {
+    samsaraRealtimeService.commitUserTurn();
+  }, []);
+
+  const cancelUserTurn = useCallback(() => {
+    samsaraRealtimeService.cancelUserTurn();
+  }, []);
+
   return {
     state,
     connect,
@@ -210,6 +228,9 @@ export const useSamsaraRealtime = (
     setOnComplete,
     setOnEmergencyDetected,
     getRemainingTime,
+    beginUserTurn,
+    commitUserTurn,
+    cancelUserTurn,
   };
 };
 

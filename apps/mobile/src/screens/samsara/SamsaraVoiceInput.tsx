@@ -11,9 +11,10 @@
  * - Automatic voice activity detection
  */
 import React, { useEffect, useCallback, useState, useRef } from "react";
-import { StyleSheet, Alert, Modal } from "react-native";
+import { StyleSheet, Alert, Modal, Pressable, Text } from "react-native";
 import { StatusBar } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import * as Haptics from "expo-haptics";
 import {
   Flex,
   Row,
@@ -22,6 +23,7 @@ import {
   colors,
   XMarkIcon,
   LifebuoyIcon,
+  AudioWaveIcon,
   getResponsiveOrbSize,
   scaleVertical,
 } from "../../primitives";
@@ -60,11 +62,42 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     isAvailable,
     setOnComplete,
     setOnEmergencyDetected,
+    beginUserTurn,
+    commitUserTurn,
+    cancelUserTurn,
   } = useSamsaraRealtime(false);
 
   // Helpline modal state
   const [showHelpline, setShowHelpline] = useState(false);
   const helplineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Push-to-talk state
+  const [isHolding, setIsHolding] = useState(false);
+  const pressStartRef = useRef<number>(0);
+  const HOLD_MIN_MS = 250; // Ignore accidental taps
+
+  // Whether the speak button is interactive (only once the session is live)
+  const canSpeak = state.status === SessionStatus.ACTIVE;
+
+  // Hold-to-speak handlers
+  const handlePressIn = useCallback(() => {
+    if (!canSpeak) return;
+    pressStartRef.current = Date.now();
+    setIsHolding(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    beginUserTurn();
+  }, [canSpeak, beginUserTurn]);
+
+  const handlePressOut = useCallback(() => {
+    if (!canSpeak) return;
+    setIsHolding(false);
+    const heldMs = Date.now() - pressStartRef.current;
+    if (heldMs >= HOLD_MIN_MS) {
+      commitUserTurn();
+    } else {
+      cancelUserTurn();
+    }
+  }, [canSpeak, commitUserTurn, cancelUserTurn]);
 
   // Set up completion callback
   useEffect(() => {
@@ -203,13 +236,47 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
         style={{ paddingTop: scaleVertical(80, 0.5, 1.3) }}
       >
         <ActiveSamsaraOrb
-          isListening={isActive}
+          isListening={isActive || isHolding}
           size={getResponsiveOrbSize()}
         />
       </Flex>
 
-      {/* CTAs */}
-      <Flex align="center" px="default" pt="default" pb="sm" gap="sm">
+      {/* CTAs - hold-to-speak button */}
+      <Flex align="center" px="default" pt="default" pb="sm" gap="md">
+        <Pressable
+          disabled={!canSpeak}
+          onPressIn={handlePressIn}
+          onPressOut={handlePressOut}
+          style={({ pressed }) => [
+            styles.speakButton,
+            isHolding && styles.speakButtonHolding,
+            !canSpeak && styles.speakButtonDisabled,
+            pressed && canSpeak && !isHolding && styles.speakButtonPressed,
+          ]}
+          accessibilityRole="button"
+          accessibilityLabel={
+            state.isSpeaking
+              ? "Hold to interrupt Samsara and speak"
+              : "Hold to speak to Samsara, release to send"
+          }
+          accessibilityState={{ disabled: !canSpeak }}
+        >
+          <AudioWaveIcon
+            size={32}
+            color={isHolding ? colors.product.black : colors.product.white}
+          />
+        </Pressable>
+
+        <Text style={styles.speakHint}>
+          {!canSpeak
+            ? "Connecting…"
+            : isHolding
+              ? "Release to send"
+              : state.isSpeaking
+                ? "Hold to interrupt & speak"
+                : "Hold to speak"}
+        </Text>
+
         <Button
           label="I can't speak now"
           variant="ghost"
@@ -243,6 +310,33 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     zIndex: 10,
+  },
+  speakButton: {
+    width: 96,
+    height: 96,
+    borderRadius: 48,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 2,
+    borderColor: colors.product.white,
+    backgroundColor: "rgba(246, 243, 240, 0.08)",
+  },
+  speakButtonHolding: {
+    backgroundColor: colors.primary.purple,
+    borderColor: colors.primary.purple,
+    transform: [{ scale: 1.08 }],
+  },
+  speakButtonPressed: {
+    backgroundColor: "rgba(246, 243, 240, 0.16)",
+  },
+  speakButtonDisabled: {
+    opacity: 0.4,
+  },
+  speakHint: {
+    color: colors.text.tertiary,
+    fontSize: 15,
+    fontWeight: "500",
+    letterSpacing: 0.3,
   },
 });
 

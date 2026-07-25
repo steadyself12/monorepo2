@@ -61,6 +61,13 @@ class SamsaraRealtimeService {
   // TODO: Implement chunked resampling or use native resampling
   private isStreamingPlayback = false;
   private currentResponseId: string | null = null;
+  // True while the server considers a response in-flight (between
+  // response.created and response.done). Used to gate response.cancel on
+  // push-to-talk barge-in so we never cancel when no response is active
+  // (which the server rejects with "Cancellation failed: no active response
+  // found"). Note: isPlayingAudio can lag this because local playback of
+  // buffered audio continues after the server response is already done.
+  private hasActiveResponse = false;
   private streamingChunkCount = 0;
   private useStreamingPlayback = Platform.OS === "ios"; // Only iOS - Android uses buffered
 
@@ -109,6 +116,12 @@ class SamsaraRealtimeService {
   // Audio recording (iOS - expo-av)
   private recording: Audio.Recording | null = null;
   private isRecording = false;
+  // PUSH-TO-TALK: only true while the user is holding the speak button.
+  // Audio is only appended to the input buffer while this is true, so idle
+  // ambient audio is never sent. See beginUserTurn/commitUserTurn/cancelUserTurn.
+  private isUserSpeaking = false;
+  private userTurnStartMs = 0;
+  private static readonly MIN_USER_TURN_MS = 250; // Ignore taps shorter than this
   private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
   private lastFileSize = 0;
   private actualSampleRate = 24000; // Will be read from WAV header
@@ -365,6 +378,7 @@ class SamsaraRealtimeService {
           break;
 
         case "response.done":
+          this.hasActiveResponse = false;
           // Check if session should end
           if (this.isSessionEnding) {
             this.completeSession();
@@ -372,6 +386,7 @@ class SamsaraRealtimeService {
           break;
 
         case "response.created":
+          this.hasActiveResponse = true;
           this.onSpeakingChange?.(true);
           // STREAMING MODE: Initialize for new response
           if (this.useStreamingPlayback) {
@@ -400,11 +415,29 @@ class SamsaraRealtimeService {
           if (__DEV__) console.log("[RealtimeVoice] User finished speaking");
           break;
 
-        case "error":
-          if (__DEV__)
-            console.error("[RealtimeVoice] API Error:", msg.error?.message);
-          this.onStatusChange?.(SessionStatus.ERROR);
+        case "error": {
+          const errMsg = msg.error?.message || "";
+          const errCode = msg.error?.code || "";
+          // Non-fatal: cancelling with no active response, or committing an
+          // empty/whitespace input buffer. These don't break the session, so
+          // don't flip the whole thing to ERROR — just log and carry on.
+          const nonFatal =
+            /cancellation failed|no active response|input audio buffer/i.test(
+              errMsg,
+            ) ||
+            errCode === "cancel_failed" ||
+            errCode === "invalid_request_error";
+          if (__DEV__) {
+            console.error(
+              `[RealtimeVoice] API Error${nonFatal ? " (non-fatal)" : ""}:`,
+              errMsg,
+            );
+          }
+          if (!nonFatal) {
+            this.onStatusChange?.(SessionStatus.ERROR);
+          }
           break;
+        }
 
         default:
           if (__DEV__)
@@ -543,12 +576,12 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
           input: {
             format: { type: "audio/pcm", rate: 24000 }, // 24kHz, matches recorder
             transcription: { model: "whisper-1" },
-            turn_detection: {
-              type: "server_vad",
-              threshold: 0.7, // Higher threshold to reduce echo/false interrupts
-              prefix_padding_ms: 300,
-              silence_duration_ms: 600,
-            },
+            // PUSH-TO-TALK: disable server VAD (turn_detection = null) so the
+            // server does NOT auto-commit/auto-respond. The client drives the
+            // conversation: it appends audio only while the user holds the
+            // speak button, then sends input_audio_buffer.commit +
+            // response.create on release. See beginUserTurn/commitUserTurn.
+            turn_detection: null,
           },
           output: {
             format: { type: "audio/pcm", rate: 24000 },
@@ -812,6 +845,79 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
     });
   }
 
+  // ============================================
+  // PUSH-TO-TALK (manual turn detection)
+  // ============================================
+
+  /**
+   * Begin a user turn: called when the user presses (and holds) the speak
+   * button. If Samsara is mid-speech, interrupt it first, then clear any
+   * stale input buffer and start streaming the user's audio. Audio is only
+   * appended while `isUserSpeaking` is true (see streamAudioToOpenAI /
+   * Android onAudioStream).
+   */
+  beginUserTurn() {
+    if (!this.isConnected || !this.ws) return;
+
+    // If Samsara is speaking, barge in: stop local playback and cancel the
+    // in-flight server response. Only send response.cancel when the server
+    // actually has an active response (hasActiveResponse), otherwise the
+    // server rejects it with "Cancellation failed: no active response found".
+    // Local playback (isPlayingAudio) can outlive the server response while
+    // we flush buffered audio, so we stop playback independently.
+    if (this.isPlayingAudio) {
+      this.interruptAI();
+    }
+    if (this.hasActiveResponse) {
+      this.sendEvent({ type: "response.cancel" });
+    }
+
+    // Discard anything that may have been buffered (e.g. a previous partial
+    // turn) so this turn starts clean.
+    this.sendEvent({ type: "input_audio_buffer.clear" });
+
+    this.isUserSpeaking = true;
+    this.userTurnStartMs = Date.now();
+    if (__DEV__) console.log("[RealtimeVoice] User turn begin (hold-to-speak)");
+  }
+
+  /**
+   * Commit a user turn: called when the user releases the speak button.
+   * Commits the buffered audio as a user conversation item and requests a
+   * response. Holds shorter than MIN_USER_TURN_MS are treated as accidental
+   * taps and discarded.
+   */
+  commitUserTurn() {
+    if (!this.isConnected || !this.ws) return;
+
+    const heldMs = Date.now() - this.userTurnStartMs;
+    this.isUserSpeaking = false;
+
+    if (heldMs < SamsaraRealtimeService.MIN_USER_TURN_MS) {
+      if (__DEV__)
+        console.log(`[RealtimeVoice] User turn too short (${heldMs}ms) - discarding`);
+      this.sendEvent({ type: "input_audio_buffer.clear" });
+      return;
+    }
+
+    // Manual turn detection: commit the buffer, then explicitly request a
+    // response (the server does NOT auto-respond with VAD disabled).
+    this.sendEvent({ type: "input_audio_buffer.commit" });
+    this.sendEvent({ type: "response.create" });
+    if (__DEV__) console.log(`[RealtimeVoice] User turn committed (${heldMs}ms)`);
+  }
+
+  /**
+   * Cancel an in-progress user turn without sending audio (e.g. the user
+   * dragged off the button). Clears the buffer; no response is requested.
+   */
+  cancelUserTurn() {
+    if (!this.isConnected || !this.ws) return;
+    this.isUserSpeaking = false;
+    this.sendEvent({ type: "input_audio_buffer.clear" });
+    if (__DEV__) console.log("[RealtimeVoice] User turn cancelled");
+  }
+
   /**
    * Start recording audio from microphone
    * Recording runs continuously and streams to OpenAI for interrupt detection
@@ -867,8 +973,9 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
         encoding: "pcm_16bit",
         interval: 250, // 250ms = 4 chunks/sec (vs 10 at 100ms) - reduces memory pressure
         onAudioStream: async (event: AudioDataEvent) => {
-          // Early exit if disconnected
-          if (!this.isConnected) return;
+          // Early exit if disconnected or user isn't holding the speak button.
+          // PUSH-TO-TALK: only stream audio while the user is actively speaking.
+          if (!this.isConnected || !this.isUserSpeaking) return;
 
           // Send all audio to OpenAI - earpiece mode reduces echo
           // so we don't need throttling, and VAD can detect interrupts properly
@@ -994,7 +1101,10 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
     // Android uses expo-audio-stream callback, not this method
     if (Platform.OS === "android") return;
 
-    if (!this.recording || !this.isConnected || !this.ws) return;
+    // PUSH-TO-TALK: only stream audio while the user is holding the speak
+    // button. Idle ambient audio is never appended to the input buffer.
+    if (!this.recording || !this.isConnected || !this.ws || !this.isUserSpeaking)
+      return;
 
     try {
       const uri = this.recording.getURI();
@@ -1829,6 +1939,8 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
     this.isConnected = false;
     this.sessionReady = false;
     this.lastFileSize = 0;
+    this.isUserSpeaking = false;
+    this.hasActiveResponse = false;
     this.hasReachedCognitivePhase = false;
     this.cognitivePhaseStartTime = 0;
     this.hasExtendedSession = false;
@@ -1840,10 +1952,106 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
   }
 
   /**
+   * Hard, immediate cutoff — silence AI audio, stop the mic, and tear down
+   * the socket RIGHT NOW, before the slower async cleanup() runs. Used on
+   * close so the user never hears Samsara continue after pressing X.
+   *
+   * This runs synchronously (only fire-and-forget stops, which initiate the
+   * native halt instantly). The full async teardown (unload, file delete,
+   * timer clears) is finished by cleanup() afterward. Safe to call before
+   * cleanup(); cleanup()'s guards make the remaining steps idempotent.
+   */
+  private immediateCutoff() {
+    if (__DEV__) console.log("[RealtimeVoice] Hard cutoff - silencing now");
+
+    // 1. Gate all further activity immediately so in-flight stream callbacks
+    //    and event handlers no-op.
+    this.isConnected = false;
+    this.isUserSpeaking = false;
+    this.hasActiveResponse = false;
+    this.isSessionEnding = false;
+
+    // 2. Halt streaming audio playback instantly (clears the native queue +
+    //    stops the sound). Don't call stopStreamingPlayback() to avoid an
+    //    async race with cleanup(); set the flags ourselves.
+    try {
+      if (this.currentResponseId) {
+        ExpoPlayAudioStream.clearSoundQueueByTurnId(
+          this.currentResponseId,
+        ).catch(() => {});
+      }
+      ExpoPlayAudioStream.stopSound().catch(() => {});
+    } catch {
+      // Ignore
+    }
+    this.isStreamingPlayback = false;
+    this.currentResponseId = null;
+    this.streamingChunkCount = 0;
+
+    // 3. Halt buffered (expo-av) playback instantly. Keep the currentSound
+    //    reference so cleanup() can still unload it; stopAsync initiates the
+    //    native stop immediately.
+    if (this.currentSound) {
+      try {
+        this.currentSound.stopAsync().catch(() => {});
+      } catch {
+        // Ignore
+      }
+    }
+    this.isPlayingAudio = false;
+    this.onSpeakingChange?.(false);
+
+    // 4. Stop the mic capture now so we stop sending audio.
+    try {
+      if (Platform.OS === "android") {
+        if (this.androidRecordingSubscription) {
+          this.androidRecordingSubscription.remove();
+          this.androidRecordingSubscription = null;
+        }
+        ExpoPlayAudioStream.stopRecording().catch(() => {});
+      } else if (this.recording) {
+        this.recording.stopAndUnloadAsync().catch(() => {});
+        this.recording = null;
+      }
+    } catch {
+      // Ignore
+    }
+    this.isRecording = false;
+
+    // 5. Stop the iOS streamer interval and clear queued PCM chunks.
+    if (this.audioStreamInterval) {
+      clearInterval(this.audioStreamInterval);
+      this.audioStreamInterval = null;
+    }
+    this.flushAudioQueue();
+    this.currentAssistantText = "";
+
+    // 6. Cancel any in-flight server response and close the socket so the
+    //    server stops streaming more audio. sendEvent no-ops once ws is null.
+    if (this.ws) {
+      try {
+        this.sendEvent({ type: "response.cancel" });
+      } catch {
+        // Ignore
+      }
+      try {
+        this.ws.close();
+      } catch {
+        // Ignore
+      }
+      this.ws = null;
+    }
+  }
+
+  /**
    * Disconnect and end session
    */
   async disconnect(): Promise<void> {
     if (__DEV__) console.log("[RealtimeVoice] Disconnecting...");
+
+    // HARD CUTOFF first: silence + socket down synchronously, before the
+    // slower await cleanup() below.
+    this.immediateCutoff();
 
     await this.cleanup();
 
