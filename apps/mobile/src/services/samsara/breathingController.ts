@@ -1,0 +1,473 @@
+/**
+ * Deterministic breathing controller.
+ *
+ * Once the user confirms "yes" to Samsara's "Are you ready?", the live
+ * (generative) AI is muted and THIS controller becomes the single source of
+ * truth for the breathing program: it runs a fixed client-side state machine
+ * (ready → N × {inhale, hold, exhale} → end), drives the orb's phase + exact
+ * tween duration, and plays pre-rendered scripted audio clips at the start of
+ * each phase. No transcript parsing, no voice detection, no improvisation —
+ * the timing is exact and identical every run.
+ *
+ * The audio clips are rendered once by scripts/render-breathing-audio.mjs
+ * (OpenAI Realtime API, marin — the SAME engine the live chat uses) and bundled
+ * as 24kHz 16-bit mono WAV assets.
+ *
+ * Playback path = `ExpoPlayAudioStream` (the live AI's exact speaker-routed
+ * AVAudioEngine), NOT expo-av. This is deliberate: the clips must sound
+ * identical to the live model ("like the model"), the live AI already proves
+ * this engine routes to the loudspeaker via the `.videoChat` session, and
+ * expo-av's `Audio.Sound.createAsync` DEADLOCKS when the live AI's AVAudioEngine
+ * is actively streaming (it hangs → clips never load → no voice). Loading the
+ * WAV bytes via `expo-file-system` instead touches no audio session, so it
+ * can't hang, and the clip's exact duration is parsed from the WAV header
+ * (no `getStatusAsync` round-trip).
+ *
+ * See samsaraRealtimeService.handleReadyConfirmation for the handoff from
+ * conversation mode into this controller.
+ */
+import { Platform } from "react-native";
+import { Asset } from "expo-asset";
+import * as FileSystem from "expo-file-system/legacy";
+import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
+import type { BreathingPhase } from "./types";
+
+// Bundled, pre-rendered cue clips (24kHz 16-bit mono WAVs rendered by
+// scripts/render-breathing-audio.mjs). `require` returns the Metro asset module
+// id; we resolve it to a file uri at preload time via expo-asset.
+const CLIPS = {
+  ready: require("../../../assets/audio/breathing-ready.wav"),
+  inhale: require("../../../assets/audio/breathing-inhale.wav"),
+  hold: require("../../../assets/audio/breathing-hold.wav"),
+  exhale: require("../../../assets/audio/breathing-exhale.wav"),
+  end: require("../../../assets/audio/breathing-end.wav"),
+} as const;
+
+type ClipName = keyof typeof CLIPS;
+
+// All breathing clips queue under this single ExpoPlayAudioStream turnId. We
+// clear it before each play so only the current phase's clip is queued (the
+// controller already schedules each clip to start well after the previous one
+// ends — clips never overlap).
+const BREATHING_TURN_ID = "breathing-deterministic";
+
+/**
+ * Fixed 4-7-8 plan. Each phase clip carries the cue + all its counts, spoken
+ * by marin at its natural cadence (no forced 2s — that steering sounded
+ * robotic). At runtime `start()` MEASURES each rendered clip's actual duration
+ * (parsed from the WAV header) and uses THAT as the step's phase duration, so
+ * the orb expands/holds/contracts in lockstep with however marin paced the
+ * counts. The ms values below are ONLY a fallback if a clip fails to load —
+ * sized at 4/7/8 counts × ~2s as a rough placeholder. `cycles` (3) is the
+ * only value that truly governs runtime behavior.
+ */
+export interface BreathingPlan {
+  readyMs: number;
+  cycles: number;
+  inhaleMs: number;
+  holdMs: number;
+  exhaleMs: number;
+  endMs: number;
+}
+
+export const DEFAULT_478_PLAN: BreathingPlan = {
+  // The "Let's breathe together" ready clip is ~2.15s; size the ready step to
+  // fit it so the last word isn't cut when the inhale clip fires.
+  readyMs: 2500,
+  cycles: 3,
+  inhaleMs: 8000, // fallback only — measured at runtime
+  holdMs: 14000, // fallback only — measured at runtime
+  exhaleMs: 16000, // fallback only — measured at runtime
+  endMs: 2500,
+};
+
+// The exhale phase is stretched BEYOND marin's spoken count so the orb contracts
+// MUCH slower — it keeps shrinking gently after marin says "eight", with the
+// exhale ambient bed (myson-dr-55.m4a) filling the tail. Applied to the measured
+// clip duration AND the fallback, so the orb's exhale is always the slow phase.
+// Dial up/down here to make the shrink slower/faster.
+const EXHALE_STRETCH = 1.6;
+
+interface ClipData {
+  /** Raw 24kHz 16-bit signed little-endian PCM as base64 (WAV header stripped). */
+  pcmBase64: string;
+  /** Measured clip duration in ms, parsed from the WAV header. */
+  durationMs: number;
+}
+
+interface Step {
+  /** Phase emitted to the orb. null = deactivate (return to ambient). */
+  phase: BreathingPhase | null;
+  /** Clip played at the start of the step (null = silence). */
+  clip: ClipName | null;
+  ms: number;
+}
+
+export interface BreathingControllerCallbacks {
+  /** Emitted at the start of each phase, with that phase's exact duration. */
+  onPhase: (phase: BreathingPhase | null, durationMs: number) => void;
+  /** Emitted once the whole program (including the end clip) has finished. */
+  onComplete: () => void;
+}
+
+class BreathingController {
+  private clips: Partial<Record<ClipName, ClipData>> = {};
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private steps: Step[] = [];
+  private stepIndex = 0;
+  private running = false;
+  private callbacks: BreathingControllerCallbacks | null = null;
+  // Bumped by hard stop / finish so an in-flight preloadClips() can detect its
+  // clips became stale (a stop ran mid-load) and drop them instead of leaking.
+  // NOT bumped by softStop (start path) — clips survive a restart.
+  private generation = 0;
+  // In-flight preload promise, used to dedupe concurrent preloadClips() calls
+  // (the warm "Are you ready?" preload vs start()'s preload) so they don't
+  // read/parse the same WAVs twice.
+  private preloadPromise: Promise<void> | null = null;
+
+  /** Build the flat step list for a plan: ready → cycles × (inhale/hold/exhale) → end. */
+  private buildSteps(plan: BreathingPlan): Step[] {
+    const steps: Step[] = [{ phase: "ready", clip: "ready", ms: plan.readyMs }];
+    for (let i = 0; i < plan.cycles; i++) {
+      steps.push({ phase: "inhale", clip: "inhale", ms: plan.inhaleMs });
+      steps.push({ phase: "hold", clip: "hold", ms: plan.holdMs });
+      steps.push({ phase: "exhale", clip: "exhale", ms: plan.exhaleMs });
+    }
+    // End: emit null (orb → ambient) while the "let's ground you now" clip
+    // plays, then onComplete hands control back to the live AI.
+    steps.push({ phase: null, clip: "end", ms: plan.endMs });
+    return steps;
+  }
+
+  /** True once every cue clip is parsed and ready to play instantly. */
+  private allClipsLoaded(): boolean {
+    return (Object.keys(CLIPS) as ClipName[]).every((n) => this.clips[n]);
+  }
+
+  /**
+   * Preload (or ensure loaded) all cue clips: resolve each bundled WAV asset to a
+   * file uri, read it as base64, and parse the WAV header for the raw PCM +
+   * exact duration. Idempotent — no-op if every clip is already loaded. PUBLIC
+   * so the service can WARM the clips the moment Samsara asks "Are you ready?"
+   * (well before the user says yes), so the deterministic flow begins with zero
+   * load delay. Safe to call anytime; does not start playback or set `running`.
+   * Uses expo-file-system (a file read), NOT expo-av — so unlike
+   * `Audio.Sound.createAsync` it does NOT touch the audio session and cannot
+   * deadlock against the live AI's active AVAudioEngine.
+   */
+  async preloadClips(): Promise<void> {
+    if (this.allClipsLoaded()) return;
+    // DEDUPE: if a load is already in flight (e.g. the warm preload kicked off
+    // on "Are you ready?" is still mid-read when start() calls this), return the
+    // SAME promise instead of spawning a second loop reading the same files.
+    if (this.preloadPromise) return this.preloadPromise;
+    this.preloadPromise = (async () => {
+      const gen = this.generation;
+      const entries = Object.entries(CLIPS) as [ClipName, number][];
+      for (const [name, mod] of entries) {
+        if (this.clips[name]) continue; // already loaded
+        try {
+          const asset = Asset.fromModule(mod);
+          await asset.downloadAsync();
+          const uri = asset.localUri ?? asset.uri;
+          if (!uri) throw new Error("no localUri for breathing clip");
+          const base64 = await FileSystem.readAsStringAsync(uri, {
+            encoding: FileSystem.EncodingType.Base64,
+          });
+          if (gen !== this.generation) return; // a stop ran mid-load — abort
+          const parsed = parseWavBase64(base64);
+          if (parsed) this.clips[name] = parsed;
+        } catch (e) {
+          if (__DEV__)
+            console.warn(`[Breathing] clip "${name}" failed to load`, e);
+        }
+      }
+    })().finally(() => {
+      this.preloadPromise = null;
+    });
+    return this.preloadPromise;
+  }
+
+  /**
+   * Configure ExpoPlayAudioStream for the breathing clips. Mirrors the live AI's
+   * streaming config exactly (iOS 48kHz + JS upsample, Android 24kHz native) so
+   * the clips play through the SAME engine at the SAME sample rate the live
+   * model uses — i.e. they sound "like the model". Best-effort; never throws.
+   */
+  private async ensureSoundConfig(): Promise<void> {
+    try {
+      await ExpoPlayAudioStream.setSoundConfig({
+        sampleRate: (Platform.OS === "android" ? 24000 : 48000) as unknown as 48000,
+        playbackMode: Platform.OS === "android" ? "voiceProcessing" : "regular",
+      });
+    } catch {
+      // Ignore - will use whatever config is already set (the live AI's).
+    }
+  }
+
+  /** Play a clip from its start. Best-effort; never throws. Routes to the
+   *  loudspeaker via the live AI's AVAudioEngine (`.videoChat` session). */
+  private async playClip(name: ClipName): Promise<void> {
+    const clip = this.clips[name];
+    if (!clip) return;
+    try {
+      // Android: feed the raw 24kHz PCM16 directly (AudioTrack accepts 24kHz
+      // natively). iOS: upsample to 48kHz to match the iOS sound config (the
+      // library doesn't support 24kHz on iOS), the same path the live AI uses.
+      const payload =
+        Platform.OS === "android" ? clip.pcmBase64 : upsample24kTo48k(clip.pcmBase64);
+      await ExpoPlayAudioStream.clearSoundQueueByTurnId(BREATHING_TURN_ID).catch(
+        () => {},
+      );
+      await ExpoPlayAudioStream.playSound(
+        payload,
+        BREATHING_TURN_ID,
+        "pcm_s16le", // 16-bit signed little-endian PCM
+      );
+    } catch (e) {
+      if (__DEV__) console.warn(`[Breathing] clip "${name}" failed to play`, e);
+    }
+  }
+
+  /** Advance to the next step: emit phase, play clip, schedule the following step. */
+  private tick = () => {
+    if (!this.running) return;
+    if (this.stepIndex >= this.steps.length) {
+      this.finish();
+      return;
+    }
+    const step = this.steps[this.stepIndex];
+    this.stepIndex++;
+    if (__DEV__)
+      console.log(
+        `[Breathing] tick phase=${step.phase ?? "ambient"} ms=${step.ms} clip=${step.clip ?? "—"}`,
+      );
+    this.callbacks?.onPhase(step.phase, step.ms);
+    if (step.clip) this.playClip(step.clip);
+    this.timer = setTimeout(this.tick, step.ms);
+  };
+
+  private finish() {
+    this.running = false;
+    this.timer = null;
+    this.steps = [];
+    this.stepIndex = 0;
+    const cb = this.callbacks;
+    this.callbacks = null;
+    // Stop any in-flight clip (the "end" cue may still be playing) and drop the
+    // clips so the next start re-reads fresh. Clips are just base64 strings —
+    // no native resources to unload, but stop the engine's playback.
+    this.generation++;
+    ExpoPlayAudioStream.clearSoundQueueByTurnId(BREATHING_TURN_ID).catch(() => {});
+    ExpoPlayAudioStream.stopSound().catch(() => {});
+    this.clips = {};
+    cb?.onComplete();
+  }
+
+  /**
+   * Cancel the clock + step state WITHOUT dropping clips. Used by start() so
+   * a restart reuses already-warmed clips (preloaded when "Are you ready?" was
+   * asked) instead of re-reading. For a real teardown (session end) use stop().
+   */
+  private softStop() {
+    this.running = false;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.steps = [];
+    this.stepIndex = 0;
+  }
+
+  /**
+   * Start the deterministic program. Reuses already-loaded clips if they were
+   * preloaded (warm path: the service calls preloadClips() on "Are you ready?",
+   * so by the time the user says yes the clips are parsed and the first cue
+   * plays with zero load delay), otherwise loads them now. `onPhase` fires at
+   * the start of each phase; `onComplete` fires once the end clip has finished.
+   * Idempotent: calling start while running first soft-stops the previous
+   * program (clips survive).
+   *
+   * `start()` awaits preload + measurement BEFORE the first tick. This is safe
+   * (and gives every step — including "ready" — its measured duration) because
+   * preload is a plain file read that cannot hang against the audio session;
+   * the warm preload usually already completed, so the await is near-instant.
+   */
+  async start(
+    plan: BreathingPlan,
+    callbacks: BreathingControllerCallbacks,
+  ): Promise<void> {
+    this.softStop();
+    this.callbacks = callbacks;
+    this.running = true;
+    this.steps = this.buildSteps(plan);
+    this.stepIndex = 0;
+    try {
+      await this.preloadClips();
+      this.applyMeasuredDurations();
+      await this.ensureSoundConfig();
+    } catch {
+      // best-effort — tick on fallback timing; playClip is a silent no-op.
+    }
+    this.tick();
+  }
+
+  /**
+   * Write each loaded clip's parsed `durationMs` onto the matching step's `ms`,
+   * so the orb expands/holds/contracts in lockstep with marin's actual pacing.
+   * Best-effort: clips that failed to load keep their plan-derived fallback `ms`.
+   * Then stretch the exhale phase so the orb contracts much slower (keeps
+   * shrinking past marin's last count; the exhale ambient bed fills the tail).
+   */
+  private applyMeasuredDurations(): void {
+    for (const step of this.steps) {
+      if (!step.clip) continue;
+      const clip = this.clips[step.clip];
+      if (clip && Number.isFinite(clip.durationMs) && clip.durationMs > 0) {
+        step.ms = Math.round(clip.durationMs);
+      }
+    }
+    for (const step of this.steps) {
+      if (step.phase === "exhale") {
+        step.ms = Math.round(step.ms * EXHALE_STRETCH);
+      }
+    }
+  }
+
+  /** Hard stop: cancel the clock, stop any clip, drop clips. Safe anytime. */
+  stop() {
+    this.running = false;
+    this.generation++;
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.steps = [];
+    this.stepIndex = 0;
+    this.callbacks = null;
+    ExpoPlayAudioStream.clearSoundQueueByTurnId(BREATHING_TURN_ID).catch(() => {});
+    ExpoPlayAudioStream.stopSound().catch(() => {});
+    this.clips = {};
+  }
+
+  isRunning(): boolean {
+    return this.running;
+  }
+}
+
+/**
+ * Parse a 24kHz 16-bit mono WAV (base64) into its raw PCM (base64) + duration in
+ * ms. Scans the RIFF chunks for the `fmt ` (sample rate) and `data` (PCM)
+ * subchunks rather than assuming a fixed 44-byte header, so it tolerates any
+ * metadata chunks the renderer might prepend. Returns null if the WAV is
+ * malformed.
+ */
+function parseWavBase64(
+  base64: string,
+): { pcmBase64: string; durationMs: number } | null {
+  let binary: string;
+  try {
+    binary = global.atob(base64);
+  } catch {
+    return null;
+  }
+  if (binary.length < 44) return null;
+  if (binary.substr(0, 4) !== "RIFF" || binary.substr(8, 4) !== "WAVE") {
+    return null;
+  }
+
+  // Walk the subchunks: 4-byte id + 4-byte little-endian size + payload.
+  let sampleRate = 0;
+  let numChannels = 1;
+  let bitsPerSample = 16;
+  let dataStart = -1;
+  let dataSize = 0;
+  let offset = 12; // past "RIFF<size>WAVE"
+  while (offset + 8 <= binary.length) {
+    const id = binary.substr(offset, 4);
+    const size =
+      binary.charCodeAt(offset + 4) |
+      (binary.charCodeAt(offset + 5) << 8) |
+      (binary.charCodeAt(offset + 6) << 16) |
+      (binary.charCodeAt(offset + 7) << 24);
+    const payloadStart = offset + 8;
+    if (id === "fmt ") {
+      // PCM fmt chunk: audioFormat(2), channels(2), sampleRate(4), byteRate(4),
+      // blockAlign(2), bitsPerSample(2).
+      numChannels =
+        binary.charCodeAt(payloadStart + 2) |
+        (binary.charCodeAt(payloadStart + 3) << 8);
+      sampleRate =
+        binary.charCodeAt(payloadStart + 4) |
+        (binary.charCodeAt(payloadStart + 5) << 8) |
+        (binary.charCodeAt(payloadStart + 6) << 16) |
+        (binary.charCodeAt(payloadStart + 7) << 24);
+      bitsPerSample =
+        binary.charCodeAt(payloadStart + 14) |
+        (binary.charCodeAt(payloadStart + 15) << 8);
+    } else if (id === "data") {
+      dataStart = payloadStart;
+      dataSize = size;
+      break;
+    }
+    // Chunks are word-aligned (padded to an even size).
+    offset = payloadStart + size + (size % 2);
+  }
+
+  if (sampleRate <= 0 || dataStart < 0 || dataSize <= 0) return null;
+  const bytesPerSample = (bitsPerSample / 8) | 0;
+  if (bytesPerSample <= 0 || numChannels <= 0) return null;
+
+  const totalSamples = dataSize / (bytesPerSample * numChannels);
+  const durationMs = (totalSamples / sampleRate) * 1000;
+
+  const pcmBinary = binary.substr(dataStart, dataSize);
+  let pcmBase64: string;
+  try {
+    pcmBase64 = global.btoa(pcmBinary);
+  } catch {
+    return null;
+  }
+  return { pcmBase64, durationMs };
+}
+
+/**
+ * Upsample 24kHz PCM16 to 48kHz using linear interpolation — the same path the
+ * live AI uses on iOS (expo-audio-stream doesn't support 24kHz on iOS, so the
+ * iOS sound config is 48kHz and we upsample in JS). Duplicated here so the
+ * controller is self-contained and stays decoupled from the realtime service.
+ */
+function upsample24kTo48k(base64Audio: string): string {
+  const binaryStr = global.atob(base64Audio);
+  const srcSamples = binaryStr.length / 2;
+  const dstSamples = srcSamples * 2;
+  const output = new Uint8Array(dstSamples * 2);
+
+  let prevSample = 0;
+  for (let i = 0; i < srcSamples; i++) {
+    let sample =
+      binaryStr.charCodeAt(i * 2) | (binaryStr.charCodeAt(i * 2 + 1) << 8);
+    if (sample >= 0x8000) sample -= 0x10000; // to signed
+
+    const interpSample = Math.round((prevSample + sample) / 2);
+    const interpUnsigned = interpSample < 0 ? interpSample + 0x10000 : interpSample;
+    output[i * 4] = interpUnsigned & 0xff;
+    output[i * 4 + 1] = (interpUnsigned >> 8) & 0xff;
+
+    const sampleUnsigned = sample < 0 ? sample + 0x10000 : sample;
+    output[i * 4 + 2] = sampleUnsigned & 0xff;
+    output[i * 4 + 3] = (sampleUnsigned >> 8) & 0xff;
+
+    prevSample = sample;
+  }
+
+  let outputStr = "";
+  for (let i = 0; i < output.length; i++) {
+    outputStr += String.fromCharCode(output[i]);
+  }
+  return global.btoa(outputStr);
+}
+
+export const breathingController = new BreathingController();
+export default breathingController;

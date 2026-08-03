@@ -21,7 +21,7 @@ import {
   SproutIcon,
   YinYangIcon,
   HourglassIcon,
-  SpiralIcon,
+  HeartIcon,
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
 import { Button } from "../../components/Button";
@@ -198,7 +198,7 @@ export const MAHome: React.FC<MAHomeProps> = ({
   }> = [
     {
       type: "journalling",
-      title: "Micro-\njournaling",
+      title: "Reflection\nJar",
       icon: (
         <Box ml="xs">
           <HourglassIcon size={60} color={colors.secondary.amber} />
@@ -227,10 +227,14 @@ export const MAHome: React.FC<MAHomeProps> = ({
     },
     {
       type: "reframe",
-      title: "Reframe &\nrefocus",
-      icon: <SpiralIcon size={60} color="#F2E4BB" />,
+      title: "Affirmations",
+      icon: (
+        <Box mb="xs" ml="xs">
+          <HeartIcon size={52} color={colors.secondary.amber} />
+        </Box>
+      ),
       backgroundColor: colors.tints.beige08,
-      gradientColor: "#F2E4BB",
+      gradientColor: colors.secondary.amber,
     },
   ];
 

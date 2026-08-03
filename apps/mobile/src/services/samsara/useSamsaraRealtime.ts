@@ -47,6 +47,7 @@ export const useSamsaraRealtime = (
     breathingPattern: null,
     breathingCount: 0,
     breathingTotal: 0,
+    breathingPhaseDurationMs: 0,
   });
 
   const isConnectedRef = useRef(false);
@@ -89,22 +90,29 @@ export const useSamsaraRealtime = (
                 breathingPattern: null,
                 breathingCount: 0,
                 breathingTotal: 0,
+                breathingPhaseDurationMs: 0,
               };
         });
       },
-      onBreathingPhaseChange: (breathingPhase, breathingPattern) => {
+      onBreathingPhaseChange: (
+        breathingPhase,
+        breathingPattern,
+        durationMs,
+      ) => {
         setState((prev) => ({
           ...prev,
           breathingPhase,
           breathingPattern,
-          // The orb tweens over the phase duration (total × 2s), so derive
-          // breathingTotal from the pattern + phase here. Reset the count
-          // (unused by the orb now) when the phase changes.
+          // The orb tweens over the phase duration. When the deterministic
+          // breathingController drives the phase it passes an exact durationMs
+          // — prefer it so the orb matches the scripted audio on a fixed clock.
+          // Otherwise fall back to the count-derived total (legacy cue path).
           breathingCount: 0,
           breathingTotal:
             breathingPhase && breathingPattern
               ? BREATHING_PHASE_TOTALS[breathingPattern][breathingPhase]
               : 0,
+          breathingPhaseDurationMs: durationMs ?? 0,
         }));
       },
     });

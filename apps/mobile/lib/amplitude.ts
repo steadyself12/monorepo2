@@ -73,6 +73,7 @@ export type AmplitudeEvent =
   | "mobile_breathing_exercises_session_complete"
   | "mobile_guided_meditation_started"
   | "mobile_reframe_and_refocus_started"
+  | "mobile_affirmations_started"
   | "mobile_all_exercises_complete"
 
   // ── BREATHING ──

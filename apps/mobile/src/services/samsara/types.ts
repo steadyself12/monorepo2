@@ -84,6 +84,14 @@ export interface SamsaraVoiceState {
   breathingPattern: BreathingPattern | null;
   breathingCount: number;
   breathingTotal: number;
+  /**
+   * Exact duration (ms) of the current breathing phase, used by the orb to
+   * tween over a FIXED clock. Set by the deterministic breathingController
+   * (see samsaraRealtimeService) so the orb's within-phase animation matches
+   * the scripted audio exactly — independent of the old count × 2.5s math.
+   * 0 = unset (orb falls back to count-derived duration).
+   */
+  breathingPhaseDurationMs: number;
 }
 
 export interface SamsaraTextState {

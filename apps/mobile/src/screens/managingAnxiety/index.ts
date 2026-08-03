@@ -41,12 +41,16 @@ export type { JournalingSaveModalProps } from './JournalingSaveModal';
 export { JournalingComplete } from './JournalingComplete';
 export type { JournalingCompleteProps } from './JournalingComplete';
 
-// Reframe & Refocus Flow (5-4-3-2-1 Method)
-export { ReframeStart } from './ReframeStart';
-export type { ReframeStartProps } from './ReframeStart';
+// Reflection Jar (formerly "Micro-journaling") — library of saved reflections
+export { ReflectionJar } from './ReflectionJar';
+export type { ReflectionJarProps } from './ReflectionJar';
 
-export { ReframeGroundingInput } from './ReframeGroundingInput';
-export type { ReframeGroundingInputProps, GroundingSense } from './ReframeGroundingInput';
+export { ReflectionJarDetail } from './ReflectionJarDetail';
+export type { ReflectionJarDetailProps } from './ReflectionJarDetail';
 
-export { ReframeComplete } from './ReframeComplete';
-export type { ReframeCompleteProps } from './ReframeComplete';
+// Affirmations Flow (record-and-submit "I am …" practice)
+export { AffirmationsStart } from './AffirmationsStart';
+export type { AffirmationsStartProps } from './AffirmationsStart';
+
+export { AffirmationsPractice } from './AffirmationsPractice';
+export type { AffirmationsPracticeProps } from './AffirmationsPractice';

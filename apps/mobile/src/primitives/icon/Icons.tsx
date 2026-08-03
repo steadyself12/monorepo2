@@ -60,6 +60,8 @@ import {
   ChatBubbleBottomCenterTextIcon as ChatBubbleBottomCenterTextOutline,
   // Share
   ShareIcon as ShareOutline,
+  // Voice
+  MicrophoneIcon as MicrophoneOutline,
 } from "react-native-heroicons/outline";
 
 import {
@@ -88,6 +90,7 @@ import {
   ChevronUpIcon as ChevronUpSolid,
   ChevronRightIcon as ChevronRightSolid,
   ChevronLeftIcon as ChevronLeftSolid,
+  MicrophoneIcon as MicrophoneSolid,
 } from "react-native-heroicons/solid";
 
 import { View } from "react-native";
@@ -444,6 +447,8 @@ export {
   ChatBubbleBottomCenterTextOutline as QuoteIcon,
   // Share
   ShareOutline as ShareIcon,
+  // Voice
+  MicrophoneOutline as MicrophoneIcon,
 };
 
 // ============================================
@@ -475,6 +480,7 @@ export {
   ChevronUpSolid as ChevronUpIconSolid,
   ChevronRightSolid as ChevronRightIconSolid,
   ChevronLeftSolid as ChevronLeftIconSolid,
+  MicrophoneSolid as MicrophoneIconSolid,
 };
 
 // ============================================

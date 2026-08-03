@@ -29,6 +29,8 @@ export interface JournalingStartProps {
   onBack?: () => void;
   /** Called when begin button is pressed */
   onBegin?: () => void;
+  /** Called when "View my jar" link is pressed (opens the reflection library) */
+  onViewJar?: () => void;
 }
 
 
@@ -38,6 +40,7 @@ export interface JournalingStartProps {
 export const JournalingStart: React.FC<JournalingStartProps> = ({
   onBack,
   onBegin,
+  onViewJar,
 }) => {
   return (
     <Screen>
@@ -89,8 +92,25 @@ export const JournalingStart: React.FC<JournalingStartProps> = ({
       </Flex>
 
       {/* CTA */}
-      <Flex px="default" py="default">
-        <Button label="Begin" variant="filled" onPress={onBegin} fullWidth />
+      <Flex px="default" py="default" align="center" gap="sm">
+        <Button
+          label="Begin today"
+          variant="filled"
+          onPress={onBegin}
+          fullWidth
+        />
+        <Button
+          label="View my jar"
+          variant="filled"
+          onPress={onViewJar}
+          fullWidth
+          // Solid amber fill (NOT a LinearGradient) — expo-linear-gradient's
+          // native module isn't linked in this build, so rendering
+          // <LinearGradient> would crash the screen. A solid amber background
+          // matches the page's theme (the card tint, the HourglassIcon, and the
+          // amber GradientEllipse are all amber) and needs no native module.
+          style={{ backgroundColor: colors.secondary.amber }}
+        />
       </Flex>
 
       <HomeIndicator />

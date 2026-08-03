@@ -19,11 +19,10 @@ import {
   MeditationStart,
   MeditationPlaying,
   MeditationComplete,
-  ReframeStart,
-  ReframeGroundingInput,
-  ReframeComplete,
+  AffirmationsStart,
+  AffirmationsPractice,
+  ReflectionJar,
 } from "./managingAnxiety";
-import type { GroundingSense } from "./managingAnxiety";
 import { LoadingScreen } from "../components/LoadingScreen";
 import {
   useUser,
@@ -32,6 +31,7 @@ import {
   useJournal,
   useExercises,
 } from "../services/hooks";
+import type { JournalEntry } from "../services/api";
 import { colors } from "../primitives";
 import { supabaseUrl } from "../../constants/supabase";
 import { track } from "../../lib/amplitude";
@@ -44,15 +44,16 @@ type MAScreen =
   | "breathingStart"
   | "breathingAnimation"
   | "breathingComplete"
+  | "reflectionJar"
+  | "reflectionJarDetail"
   | "journalingStart"
   | "journalingInput"
   | "journalingComplete"
   | "meditationStart"
   | "meditationPlaying"
   | "meditationComplete"
-  | "reframeStart"
-  | "reframeGroundingInput"
-  | "reframeComplete";
+  | "affirmationsStart"
+  | "affirmationsPractice";
 
 export interface ManagingAnxietyFlowProps {
   /** Called when user exits the flow */
@@ -92,6 +93,9 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   const [journalingText, setJournalingText] = useState<string>("");
   const [journalEntryId, setJournalEntryId] = useState<string | null>(null);
   const [isEditingJournal, setIsEditingJournal] = useState(false);
+  // Reflection Jar: the entry the user tapped in the library, shown in the
+  // fancy reflection card (with share).
+  const [selectedEntry, setSelectedEntry] = useState<JournalEntry | null>(null);
 
   // Derived state from backend - use first name only
   const getFirstName = (fullName: string | null | undefined): string => {
@@ -145,14 +149,6 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
         if (previousDay !== null && previousDay !== currentDay) {
           // Day actually changed - start fresh with DB data for new day
           setCompletedExercises(completedSet);
-          // Reset reframe items for new day
-          setReframeItems({
-            see: [],
-            feel: [],
-            hear: [],
-            smell: [],
-            taste: [],
-          });
         } else {
           // Same day or initial load - merge DB data with local state (never reduce count)
           setCompletedExercises((prev) => {
@@ -192,17 +188,6 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     };
     loadCompletedExercises();
   }, [currentDay, getCompletedForDay, progress, completeDay]);
-
-  // State for reframe flow - stores items collected during exercise
-  const [reframeItems, setReframeItems] = useState<
-    Record<GroundingSense, string[]>
-  >({
-    see: [],
-    feel: [],
-    hear: [],
-    smell: [],
-    taste: [],
-  });
 
   // Track exercise completion
   const handleExerciseComplete = async (
@@ -244,7 +229,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     breathing: "breathing_exercises",
     journaling: "micro_journaling",
     meditation: "guided_meditation",
-    reframe: "reframe_and_refocus",
+    reframe: "affirmations",
   };
 
   // Track exercise completion with session complete event
@@ -280,7 +265,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
         track("mobile_guided_meditation_started");
         break;
       case "reframe":
-        track("mobile_reframe_and_refocus_started");
+        track("mobile_affirmations_started");
         break;
     }
 
@@ -306,8 +291,21 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
       case "journalingInput":
         setCurrentScreen("journalingStart");
         break;
-      case "journalingComplete":
+      case "journalingStart":
+        // The Reflection Jar card lands here directly; back returns home.
         setCurrentScreen("home");
+        break;
+      case "journalingComplete":
+        setCurrentScreen("reflectionJar");
+        break;
+      case "reflectionJar":
+        // The jar is reached from Journaling Start ("View my jar"); back
+        // returns to that "Today's question" page.
+        setCurrentScreen("journalingStart");
+        break;
+      case "reflectionJarDetail":
+        // Viewing a past reflection in the fancy card; back returns to the jar.
+        setCurrentScreen("reflectionJar");
         break;
       case "meditationPlaying":
         setCurrentScreen("meditationStart");
@@ -315,11 +313,8 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
       case "meditationComplete":
         setCurrentScreen("home");
         break;
-      case "reframeGroundingInput":
-        // The new component handles internal navigation, close goes back to home
-        setCurrentScreen("home");
-        break;
-      case "reframeComplete":
+      case "affirmationsPractice":
+        // The practice handles internal step navigation; close goes back home.
         setCurrentScreen("home");
         break;
       default:
@@ -351,7 +346,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                   setCurrentScreen("meditationStart");
                   break;
                 case "reframe":
-                  setCurrentScreen("reframeStart");
+                  setCurrentScreen("affirmationsStart");
                   break;
               }
             }}
@@ -412,10 +407,36 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
           />
         );
 
+      case "reflectionJar": {
+        return (
+          <ReflectionJar
+            onBack={handleBack}
+            onOpenEntry={(entry) => {
+              setSelectedEntry(entry);
+              setCurrentScreen("reflectionJarDetail");
+            }}
+          />
+        );
+      }
+
+      case "reflectionJarDetail":
+        return (
+          <JournalingComplete
+            userName={userName}
+            reflection={selectedEntry?.text ?? ""}
+            date={selectedEntry?.created_at ?? undefined}
+            onBack={() => setCurrentScreen("reflectionJar")}
+            onClose={() => setCurrentScreen("reflectionJar")}
+            // Revisiting a past reflection: only Share is offered, no
+            // "Go to the next exercise" (that's only for a fresh write).
+          />
+        );
+
       case "journalingStart":
         return (
           <JournalingStart
             onBack={handleBack}
+            onViewJar={() => setCurrentScreen("reflectionJar")}
             onBegin={async () => {
               // Check for existing journal entry for this day
               try {
@@ -491,6 +512,11 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
               journalingConfig?.quoteHighlight ||
               journalingConfig?.highlightedWord
             }
+            reflection={journalingText}
+            onBack={() => {
+              // Return to the input so the user can edit their reflection.
+              setCurrentScreen("journalingInput");
+            }}
             onClose={() => {
               handleExerciseComplete("journaling", {
                 wordCount: journalingText.split(/\s+/).length,
@@ -500,7 +526,9 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
               setJournalingText("");
               setJournalEntryId(null);
               setIsEditingJournal(false);
-              setCurrentScreen("home");
+              // Return to the Reflection Jar so the just-saved reflection is
+              // visible at the top of the library (it refetches on mount).
+              setCurrentScreen("reflectionJar");
             }}
             onNextExercise={() => {
               handleExerciseComplete("journaling", {
@@ -511,7 +539,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
               setJournalingText("");
               setJournalEntryId(null);
               setIsEditingJournal(false);
-              setCurrentScreen("home");
+              setCurrentScreen("reflectionJar");
             }}
           />
         );
@@ -577,59 +605,29 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
           />
         );
 
-      case "reframeStart":
+      case "affirmationsStart":
         return (
-          <ReframeStart
+          <AffirmationsStart
             onBack={handleBack}
             onBegin={() => {
               handleExerciseStart("reframe");
-              // Don't reset items - they're preserved within the day
-              // Items are reset on day change in the loadCompletedExercises effect
-              setCurrentScreen("reframeGroundingInput");
+              setCurrentScreen("affirmationsPractice");
             }}
           />
         );
 
-      case "reframeGroundingInput":
+      case "affirmationsPractice":
         return (
-          <ReframeGroundingInput
+          <AffirmationsPractice
             onClose={() => setCurrentScreen("home")}
-            initialItems={reframeItems}
-            onItemsChange={setReframeItems}
-            onNextExercise={(items) => {
-              setReframeItems(items);
-              handleExerciseComplete("reframe", { groundingItems: items });
+            onNextExercise={(data) => {
+              handleExerciseComplete("reframe", data);
               trackExerciseSessionComplete("reframe", "go_to_next_exercise");
               setCurrentScreen("home");
             }}
-            onBackToPlan={(items) => {
-              setReframeItems(items);
-              handleExerciseComplete("reframe", { groundingItems: items });
+            onBackToPlan={(data) => {
+              handleExerciseComplete("reframe", data);
               trackExerciseSessionComplete("reframe", "back_to_todays_plan");
-              setCurrentScreen("home");
-            }}
-          />
-        );
-
-      case "reframeComplete":
-        return (
-          <ReframeComplete
-            onClose={() => {
-              handleExerciseComplete("reframe", {
-                groundingItems: reframeItems,
-              });
-              setCurrentScreen("home");
-            }}
-            onNextExercise={() => {
-              handleExerciseComplete("reframe", {
-                groundingItems: reframeItems,
-              });
-              setCurrentScreen("home");
-            }}
-            onBackToPlan={() => {
-              handleExerciseComplete("reframe", {
-                groundingItems: reframeItems,
-              });
               setCurrentScreen("home");
             }}
           />
@@ -655,7 +653,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
                   setCurrentScreen("meditationStart");
                   break;
                 case "reframe":
-                  setCurrentScreen("reframeStart");
+                  setCurrentScreen("affirmationsStart");
                   break;
               }
             }}

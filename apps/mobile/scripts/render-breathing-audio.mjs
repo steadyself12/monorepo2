@@ -1,0 +1,357 @@
+#!/usr/bin/env node
+/**
+ * Render the DETERMINISTIC breathing audio clips for Samsara — via the REALTIME
+ * API (gpt-realtime-2.1 + marin), the SAME engine the live chat uses, so the
+ * clips sound 100% identical to the live AI lady.
+ *
+ * Why not gpt-4o-mini-tts? That's a separate text-to-speech HTTP endpoint with
+ * its own "marin" voice — a different engine than the Realtime API, so clips
+ * rendered there sound slightly robotic / not identical to the live chat. The
+ * live chat voice comes from the Realtime API (`gpt-realtime-2.1` + marin — see
+ * apps/cloud/supabase/functions/samsara-realtime-token/index.ts and
+ * samsaraRealtimeService.ts). To match it EXACTLY, we render the clips through
+ * that same Realtime engine.
+ *
+ * How it works: the script opens ONE Realtime WebSocket session, configures the
+ * marin voice + a "repeat the user's text EXACTLY, no preamble" instruction,
+ * then for each cue line sends the text as a conversation item and triggers a
+ * response. It captures the audio marin speaks back (base64 PCM via
+ * response.output_audio.delta) and writes it as a 24kHz 16-bit mono WAV. It also
+ * captures the spoken transcript and warns if marin drifted from the cue text
+ * (gpt-realtime is conversational, so it occasionally adds a word — for short
+ * cue lines it's usually clean; re-run to fix any that warn).
+ *
+ * The mobile breathingController then plays these bundled clips on a measured
+ * client-side clock (it reads each clip's real durationMillis so the orb stays
+ * in lockstep with marin's pacing); the live AI is muted the whole time. See
+ * samsaraRealtimeService.handleReadyConfirmation and breathingController.ts.
+ *
+ * Usage:
+ *   OPENAI_API_KEY=sk-... node apps/mobile/scripts/render-breathing-audio.mjs
+ *
+ *   # Optional overrides:
+ *   BREATHING_VOICE=marin                 # Realtime voice (default: marin — same as live chat)
+ *   BREATHING_REALTIME_MODEL=gpt-realtime-2.1   # Realtime model (default: same as live chat)
+ *   BREATHING_GAIN=1.5                    # Loudness boost (1.0 = disable; tanh soft-sat)
+ *
+ * If OPENAI_API_KEY is unset, the script writes SILENT placeholder .wav files
+ * instead, so the app still bundles and builds before the real audio is
+ * rendered. Re-run with a key to replace them with the spoken clips.
+ *
+ * Outputs (overwrites) in apps/mobile/assets/audio/:
+ *   breathing-ready.wav   "Let's breathe together."
+ *   breathing-inhale.wav  "Breathe in... one... two... three... four."
+ *   breathing-hold.wav    "Hold... one... two... three... four... five... six... seven."
+ *   breathing-exhale.wav  "Breathe out... one... two... three... four... five... six... seven... eight."
+ *   breathing-end.wav     "Good. Let's ground you now."
+ */
+import { writeFileSync, mkdirSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = dirname(__filename);
+const OUT_DIR = join(__dirname, "..", "assets", "audio");
+
+// Clip → exact spoken text. Each PHASE clip carries the cue + ALL its counts;
+// marin paces the counts at its natural cadence. breathingController MEASURES
+// each rendered clip's actual duration after loading and uses THAT as the
+// phase duration, so the orb expands/holds/contracts in lockstep with however
+// marin paced the counts — no hardcoded timing, and the same audio bytes play
+// every run (deterministic). Ready + end are short one-liners. The ellipses
+// give marin a natural breath between the cue and the counts.
+const CLIPS = [
+  { file: "breathing-ready.wav", text: "Let's breathe together." },
+  {
+    file: "breathing-inhale.wav",
+    text: "Breathe in... one... two... three... four.",
+  },
+  {
+    file: "breathing-hold.wav",
+    text: "Hold... one... two... three... four... five... six... seven.",
+  },
+  {
+    file: "breathing-exhale.wav",
+    text: "Breathe out... one... two... three... four... five... six... seven... eight.",
+  },
+  { file: "breathing-end.wav", text: "Good. Let's ground you now." },
+];
+
+// Frames marin as a text-to-speech repeater so it says the cue text EXACTLY,
+// with no conversational preamble ("Okay, let's..."). gpt-realtime is
+// conversational, so this instruction is what forces word-for-word output.
+const REALTIME_INSTRUCTIONS =
+  "You are a voice actor acting as a text-to-speech engine. Repeat EXACTLY the " +
+  "text the user sends — word for word, treating each \"...\" as a gentle pause. " +
+  "Do NOT add any preamble, acknowledgement, greeting, or extra words. Do NOT " +
+  "comment on the text. Output ONLY the spoken text, as Samsara: a warm, gentle " +
+  "woman speaking softly, slowly, calmly, and kindly. Keep an EVEN, STEADY " +
+  "cadence — space every number the same comfortable distance apart, with the " +
+  "SAME unhurried rhythm for every phase (breathe in, hold, and breathe out). " +
+  "Do NOT rush the hold; count it at exactly the same pace as the other phases.";
+
+const VOICE = process.env.BREATHING_VOICE || "marin";
+const REALTIME_MODEL = process.env.BREATHING_REALTIME_MODEL || "gpt-realtime-2.1";
+const API_KEY = process.env.OPENAI_API_KEY;
+// Realtime `pcm16` output is 24kHz 16-bit signed little-endian mono.
+const SAMPLE_RATE = 24000;
+// Loudness boost applied to the captured PCM before writing the WAV. Playback
+// volume in breathingController is already maxed at 1.0, so the only lever for
+// "a little louder" is the rendered file itself. Gain > 1 with tanh soft
+// saturation raises RMS / perceived loudness without harsh digital clipping on
+// the peaks. Override with BREATHING_GAIN (e.g. 1.0 to disable).
+const GAIN = Number(process.env.BREATHING_GAIN || 1.5);
+
+/** Apply gain + tanh soft saturation to int16 PCM (louder without hard clipping). */
+function amplifyPcm(pcm) {
+  if (GAIN <= 1) return pcm;
+  const out = Buffer.allocUnsafe(pcm.length);
+  for (let i = 0; i < pcm.length; i += 2) {
+    const s = pcm.readInt16LE(i) / 32768; // to float [-1,1]
+    const sat = Math.tanh(s * GAIN); // soft-clip → louder, no harsh clipping
+    out.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(sat * 32767))), i);
+  }
+  return out;
+}
+
+function log(msg) {
+  process.stdout.write(msg + "\n");
+}
+
+/** Normalize text for transcript-vs-target comparison (case/punct/space-insensitive). */
+function normalizeText(s) {
+  return (s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** Write a 24kHz 16-bit mono WAV from raw PCM bytes. */
+function writePcmWav(path, pcm) {
+  const dataLength = pcm.length;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataLength, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16); // fmt chunk size
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(SAMPLE_RATE, 24);
+  header.writeUInt32LE(SAMPLE_RATE * 2, 28); // byte rate (16-bit mono)
+  header.writeUInt16LE(2, 32); // block align
+  header.writeUInt16LE(16, 34); // bits per sample
+  header.write("data", 36);
+  header.writeUInt32LE(dataLength, 40);
+  writeFileSync(path, Buffer.concat([header, pcm]));
+}
+
+/** Write a silent 24kHz 16-bit mono WAV of `durationSec` (placeholder path). */
+function writeSilentWav(path, durationSec) {
+  const numSamples = Math.round(SAMPLE_RATE * durationSec);
+  const dataLength = numSamples * 2;
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + dataLength, 4);
+  header.write("WAVE", 8);
+  header.write("fmt ", 12);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // mono
+  header.writeUInt32LE(SAMPLE_RATE, 24);
+  header.writeUInt32LE(SAMPLE_RATE * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(dataLength, 40);
+  writeFileSync(path, Buffer.concat([header, Buffer.alloc(dataLength, 0)]));
+}
+
+/**
+ * Open a Realtime WebSocket session configured with marin + the repeat-exactly
+ * instruction, and wait for `session.updated` before resolving. Server-side,
+ * the raw API key is sent in the Authorization header.
+ */
+function connectRealtime() {
+  return new Promise((resolve, reject) => {
+    const url = `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(REALTIME_MODEL)}`;
+    let ws;
+    try {
+      ws = new WebSocket(url, {
+        headers: {
+          Authorization: `Bearer ${API_KEY}`,
+        },
+      });
+    } catch (e) {
+      return reject(new Error(`Failed to open Realtime WebSocket: ${e.message || e}`));
+    }
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      try { ws.close(); } catch {}
+      reject(err);
+    };
+    ws.addEventListener("open", () => {
+      ws.send(
+        JSON.stringify({
+          type: "session.update",
+          session: {
+            // GA Realtime API (gpt-realtime-2.1) shape — must match the live
+            // chat (samsaraRealtimeService.configureSession). The old Beta
+            // shape used `modalities`, top-level `turn_detection`, and
+            // "pcm16"; GA rejects all of those. GA requires `type: "realtime"`,
+            // renames `modalities` -> `output_modalities` (audio-only here),
+            // and nests voice/format/turn_detection under a nested `audio`
+            // object with format values "audio/pcm" (was "pcm16").
+            type: "realtime",
+            output_modalities: ["audio"],
+            instructions: REALTIME_INSTRUCTIONS,
+            audio: {
+              input: {
+                format: { type: "audio/pcm", rate: SAMPLE_RATE },
+                // PUSH-TO-TALK: disable server VAD so the server doesn't
+                // auto-commit/auto-respond; the client drives the conversation
+                // (we send text items + response.create per clip).
+                turn_detection: null,
+              },
+              output: {
+                format: { type: "audio/pcm", rate: SAMPLE_RATE },
+                voice: VOICE,
+              },
+            },
+          },
+        }),
+      );
+    });
+    ws.addEventListener("message", (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (msg.type === "session.updated") {
+        if (settled) return;
+        settled = true;
+        resolve(ws);
+      } else if (msg.type === "error") {
+        fail(new Error(msg.error?.message || "Realtime session config error"));
+      }
+    });
+    ws.addEventListener("error", (e) => fail(new Error(e.message || "WebSocket error")));
+    setTimeout(() => fail(new Error("Timed out waiting for session.updated")), 30000);
+  });
+}
+
+/**
+ * Send one cue line, capture marin's spoken audio + transcript, resolve on
+ * response.done. Returns { pcm, transcript }. Throws on error or 30s timeout.
+ */
+function renderClipRealtime(ws, text) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let transcript = "";
+    const onMessage = (event) => {
+      let msg;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (
+        msg.type === "response.output_audio.delta" ||
+        msg.type === "response.audio.delta"
+      ) {
+        if (msg.delta) chunks.push(Buffer.from(msg.delta, "base64"));
+      } else if (
+        msg.type === "response.output_audio_transcript.delta" ||
+        msg.type === "response.audio_transcript.delta"
+      ) {
+        if (msg.delta) transcript += msg.delta;
+      } else if (
+        msg.type === "response.output_audio_transcript.done" ||
+        msg.type === "response.audio_transcript.done"
+      ) {
+        if (msg.transcript) transcript = msg.transcript;
+      } else if (msg.type === "response.done") {
+        clearTimeout(timer);
+        ws.removeEventListener("message", onMessage);
+        resolve({ pcm: Buffer.concat(chunks), transcript });
+      } else if (msg.type === "error") {
+        clearTimeout(timer);
+        ws.removeEventListener("message", onMessage);
+        reject(new Error(msg.error?.message || "Realtime response error"));
+      }
+    };
+    const timer = setTimeout(() => {
+      ws.removeEventListener("message", onMessage);
+      reject(new Error(`Timed out waiting for response to "${text}"`));
+    }, 30000);
+    ws.addEventListener("message", onMessage);
+    ws.send(
+      JSON.stringify({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text }],
+        },
+      }),
+    );
+    ws.send(JSON.stringify({ type: "response.create" }));
+  });
+}
+
+async function main() {
+  mkdirSync(OUT_DIR, { recursive: true });
+  if (!API_KEY) {
+    log("OPENAI_API_KEY not set — writing silent placeholder clips so the app builds.");
+    for (const clip of CLIPS) writeSilentWav(join(OUT_DIR, clip.file), 1.2);
+    log("Done.");
+    return;
+  }
+  log(
+    `Rendering breathing audio via Realtime API (model=${REALTIME_MODEL}, voice=${VOICE})...`,
+  );
+  const ws = await connectRealtime();
+  log("  session configured");
+  for (const clip of CLIPS) {
+    let result;
+    try {
+      result = await renderClipRealtime(ws, clip.text);
+    } catch (e) {
+      log(`  ERROR rendering ${clip.file}: ${e.message}`);
+      // Fall back to a silent placeholder so the app still bundles.
+      writeSilentWav(join(OUT_DIR, clip.file), 1.2);
+      continue;
+    }
+    const outPath = join(OUT_DIR, clip.file);
+    if (result.pcm.length === 0) {
+      log(`  WARNING: no audio captured for ${clip.file} — writing silent placeholder`);
+      writeSilentWav(outPath, 1.2);
+      continue;
+    }
+    writePcmWav(outPath, amplifyPcm(result.pcm));
+    const dur = (result.pcm.length / (SAMPLE_RATE * 2)).toFixed(2);
+    const match = normalizeText(result.transcript) === normalizeText(clip.text);
+    log(
+      `  rendered ${clip.file} (${dur}s, ${result.pcm.length} bytes)` +
+        (match ? "" : `  ⚠ TRANSCRIPT MISMATCH`),
+    );
+    if (!match) {
+      log(`     target: "${clip.text}"`);
+      log(`     got:    "${result.transcript}"`);
+    }
+  }
+  try {
+    ws.close();
+  } catch {}
+  log("Done. Files written to apps/mobile/assets/audio/");
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -59,7 +59,7 @@ export interface ActiveSamsaraOrbProps {
    * (min→max) over the inhale duration, FREEZES at max on "hold", CONTRACTS
    * (max→min) over the exhale duration, and FREEZES at min on "holdEmpty". The
    * phase duration is breathingTotal × BREATHING_COUNT_MS, so the orb tracks
-   * prompt.md's "2 seconds per count" cadence on a clock (not per spoken
+   * prompt.md's "2.5 seconds per count" cadence on a clock (not per spoken
    * number). When null/undefined, the orb uses its default ambient breathing
    * loop.
    */
@@ -68,6 +68,13 @@ export interface ActiveSamsaraOrbProps {
   breathingCount?: number;
   /** Total counts for the current phase (4/7/8 for 4-7-8, 4 each for box). */
   breathingTotal?: number;
+  /**
+   * Exact phase duration in ms. When >0, the orb tweens over THIS duration
+   * directly (the deterministic breathingController's fixed clock) instead of
+   * deriving it from counts (breathingTotal × 2.5s + cue break). Keeps the
+   * orb in lockstep with the scripted audio — no drift, no count math.
+   */
+  breathingPhaseDurationMs?: number;
 }
 
 const sizeConfig: Record<ActiveSamsaraOrbSize, number> = {
@@ -87,10 +94,10 @@ export function resolveActiveOrbSize(
 // Guided-breathing scale range. Inhale tweens min -> max over the phase
 // duration, hold pins at max, exhale tweens max -> min, holdEmpty pins at min.
 // The range is intentionally wide so the contraction (esp. the long 4-7-8
-// exhale, 8 counts × 2s = 16s) is clearly visible — a narrow range spread over
-// 16s reads as static.
-const BREATHING_MIN_SCALE = 0.7;
-const BREATHING_MAX_SCALE = 1.25;
+// exhale, 8 counts × 2.5s = 20s) is clearly visible — a narrow range spread
+// over 20s reads as static.
+const BREATHING_MIN_SCALE = 0.6;
+const BREATHING_MAX_SCALE = 1.3;
 // "Ready" pre-breath cue: after the user confirms "yes" to "Are you ready?",
 // the orb contracts smaller than the ambient loop (which oscillates ~0.93) to
 // signal breathing is about to begin, then expands on the first inhale. The
@@ -98,9 +105,22 @@ const BREATHING_MAX_SCALE = 1.25;
 // the "settle in" reads as a gentle easing-down, not a quick snap.
 const BREATHING_READY_SCALE = 0.55;
 const BREATHING_READY_DURATION_MS = 1400;
-// Per-count cadence from prompt.md ("COUNT VERY SLOWLY — 2 seconds per
-// number"). A phase lasts breathingTotal × this many ms.
-const BREATHING_COUNT_MS = 2000;
+// Subtle size pulse during the hold phases so the orb doesn't dead-freeze for
+// the full hold (17.5s for 4-7-8). The orb settles to the pin scale, then
+// slowly breathes ±this much around it — just enough to look alive, not
+// enough to read as a new breath.
+const BREATHING_HOLD_PULSE = 0.04;
+const BREATHING_HOLD_PULSE_MS = 2000;
+// Per-count cadence from prompt.md ("COUNT VERY SLOWLY — 2.5 seconds per
+// number"). A phase lasts breathingTotal × this many ms. MUST stay in sync
+// with COUNT_INTERVAL_MS in samsaraRealtimeService.ts so the orb's clock
+// matches Samsara's spoken pace.
+const BREATHING_COUNT_MS = 2500;
+// Gentle ~1s pause added to every breathing phase so the orb lingers at its
+// endpoint (full expansion on inhale/hold, full contraction on exhale/holdEmpty)
+// in time with Samsara's ~1s cue-break before she resumes the count. Mirrors
+// CUE_BREAK_MS in samsaraRealtimeService.ts — keep in sync.
+const BREATHING_CUE_BREAK_MS = 1000;
 
 // ============================================
 // Generate organic blob path
@@ -552,7 +572,15 @@ const ActiveSamsaraOrbAnimated: React.FC<{
   breathingPhase?: BreathingOrbPhase | null;
   breathingCount?: number;
   breathingTotal?: number;
-}> = ({ size, isListening, breathingPhase, breathingCount, breathingTotal }) => {
+  breathingPhaseDurationMs?: number;
+}> = ({
+  size,
+  isListening,
+  breathingPhase,
+  breathingCount,
+  breathingTotal,
+  breathingPhaseDurationMs,
+}) => {
   const scale = useSharedValue(0.93);
   const [time, setTime] = useState(0);
   const [wispOpacity, setWispOpacity] = useState(1);
@@ -567,7 +595,7 @@ const ActiveSamsaraOrbAnimated: React.FC<{
   // ANDROID MEMORY FIX: Breathing animation with proper cleanup on unmount.
   // In guided-breathing mode (breathingPhase set), the scale SMOOTHLY tweens
   // over the full phase duration (breathingTotal × BREATHING_COUNT_MS) so it
-  // tracks prompt.md's "2 seconds per count" cadence on a clock, not per
+  // tracks prompt.md's "2.5 seconds per count" cadence on a clock, not per
   // spoken number: inhale tweens min -> max, hold pins at max, exhale tweens
   // max -> min, holdEmpty pins at min. When breathingPhase is null, the
   // ambient loop runs (also used for the inter-cycle pause).
@@ -575,41 +603,85 @@ const ActiveSamsaraOrbAnimated: React.FC<{
     // Cancel any existing animation before starting new one
     cancelAnimation(scale);
 
-    // inhale/exhale use LINEAR easing so the orb expands/contracts STEADILY
-    // across every count — an ease-in-out over the long exhale (4-7-8 = 8
-    // counts × 2s = 16s) has ~zero velocity at the start, so the orb sat
-    // apparently frozen for the first several counts ("not shrinking"). Linear
-    // makes each count visibly move the orb. The pin/settle phases (hold,
-    // holdEmpty, ready) keep a gentle ease.
-    const linearEasing = Easing.linear;
+    // inhale uses a smooth ease-in-out over the FULL phase duration so the orb
+    // expands organically with the counts. The pin/settle phases (hold,
+    // holdEmpty, ready) use the same gentle ease for their settle.
     const easeEasing = Easing.bezier(0.35, 0, 0.65, 1);
+    // exhale uses a GENTLE, near-linear ease so the contraction is slow and
+    // even across the whole (stretched) exhale phase — the orb starts shrinking
+    // the moment Samsara says "breathe out" but contracts MUCH more gradually
+    // than inhale expands, and keeps shrinking gently past her last count (the
+    // breathingController stretches the exhale step ms; the exhale ambient bed
+    // fills the tail). Previously front-loaded (0.12, 0.7, 0.25, 1) which dumped
+    // the shrink up front — too fast.
+    const exhaleEasing = Easing.bezier(0.3, 0.2, 0.55, 1);
     const total = breathingTotal && breathingTotal > 0 ? breathingTotal : 4;
-    const phaseDuration = total * BREATHING_COUNT_MS;
+    // When the deterministic breathingController drives the phase it passes an
+    // EXACT duration (inhale 4s / hold 7s / exhale 8s) — use it directly so
+    // the orb's tween matches the scripted audio on a fixed clock, with no
+    // count math and no cue-break padding. Otherwise fall back to the
+    // count-derived duration (legacy cue-driven path).
+    const phaseDuration =
+      breathingPhaseDurationMs && breathingPhaseDurationMs > 0
+        ? breathingPhaseDurationMs
+        : total * BREATHING_COUNT_MS + BREATHING_CUE_BREAK_MS;
 
     if (breathingPhase === "inhale") {
-      // Expand over the inhale counts.
+      // Expand smoothly over the inhale counts.
       scale.value = withTiming(BREATHING_MAX_SCALE, {
         duration: phaseDuration,
-        easing: linearEasing,
+        easing: easeEasing,
       });
     } else if (breathingPhase === "hold") {
-      // Freeze expanded.
-      scale.value = withTiming(BREATHING_MAX_SCALE, {
-        duration: 300,
-        easing: easeEasing,
-      });
+      // Settle to fully expanded, then a subtle slow pulse so the orb stays
+      // alive during the long hold (not a dead freeze for 17.5s).
+      scale.value = withSequence(
+        withTiming(BREATHING_MAX_SCALE, { duration: 300, easing: easeEasing }),
+        withRepeat(
+          withSequence(
+            withTiming(BREATHING_MAX_SCALE - BREATHING_HOLD_PULSE, {
+              duration: BREATHING_HOLD_PULSE_MS,
+              easing: easeEasing,
+            }),
+            withTiming(BREATHING_MAX_SCALE, {
+              duration: BREATHING_HOLD_PULSE_MS,
+              easing: easeEasing,
+            }),
+          ),
+          -1,
+          false,
+        ),
+      );
     } else if (breathingPhase === "exhale") {
-      // Contract over the exhale counts.
+      // Contract over the whole exhale, front-loaded: drop quickly at the start
+      // (the orb begins shrinking the instant Samsara says "breathe out") then
+      // ease into the small size. The wide scale range keeps the long 4-7-8
+      // exhale (8 counts × 2.5s = 20s) visible even as it settles gently at the
+      // end.
       scale.value = withTiming(BREATHING_MIN_SCALE, {
         duration: phaseDuration,
-        easing: linearEasing,
+        easing: exhaleEasing,
       });
     } else if (breathingPhase === "holdEmpty") {
-      // Freeze contracted (box breathing's 2nd hold — lungs empty).
-      scale.value = withTiming(BREATHING_MIN_SCALE, {
-        duration: 300,
-        easing: easeEasing,
-      });
+      // Settle to contracted (box breathing's 2nd hold — lungs empty), then a
+      // subtle slow pulse so it doesn't dead-freeze.
+      scale.value = withSequence(
+        withTiming(BREATHING_MIN_SCALE, { duration: 300, easing: easeEasing }),
+        withRepeat(
+          withSequence(
+            withTiming(BREATHING_MIN_SCALE + BREATHING_HOLD_PULSE, {
+              duration: BREATHING_HOLD_PULSE_MS,
+              easing: easeEasing,
+            }),
+            withTiming(BREATHING_MIN_SCALE, {
+              duration: BREATHING_HOLD_PULSE_MS,
+              easing: easeEasing,
+            }),
+          ),
+          -1,
+          false,
+        ),
+      );
     } else if (breathingPhase === "ready") {
       // Pre-breath cue: slowly contract to a small size and hold until the
       // first inhale begins.
@@ -633,7 +705,7 @@ const ActiveSamsaraOrbAnimated: React.FC<{
     return () => {
       cancelAnimation(scale);
     };
-  }, [scale, breathingPhase, breathingTotal]);
+  }, [scale, breathingPhase, breathingTotal, breathingPhaseDurationMs]);
 
   // Grain animation (same as SamsaraOrb) - with proper cleanup
   useEffect(() => {
@@ -777,6 +849,7 @@ export const ActiveSamsaraOrb: React.FC<ActiveSamsaraOrbProps> = ({
   breathingPhase = null,
   breathingCount,
   breathingTotal,
+  breathingPhaseDurationMs,
 }) => {
   // Support both preset sizes and custom numeric sizes
   const orbSize = typeof size === "number" ? size : sizeConfig[size];
@@ -800,6 +873,7 @@ export const ActiveSamsaraOrb: React.FC<ActiveSamsaraOrbProps> = ({
         breathingPhase={breathingPhase}
         breathingCount={breathingCount}
         breathingTotal={breathingTotal}
+        breathingPhaseDurationMs={breathingPhaseDurationMs}
       />
     </View>
   );

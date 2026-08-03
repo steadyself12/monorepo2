@@ -19,6 +19,26 @@ import { radius } from '../primitives/radius';
 import { spacing } from '../primitives/spacing';
 import { typography } from '../primitives/Typography';
 
+// Conditional import (mirrors Card.tsx) so the build still works if
+// expo-linear-gradient isn't installed. It IS a dependency, so the gradient
+// path is active; the View fallback simply renders no fill.
+let LinearGradient: any;
+try {
+  LinearGradient = require('expo-linear-gradient').LinearGradient;
+} catch {
+  LinearGradient = require('react-native').View;
+}
+
+/** Optional gradient fill for the filled variant. When provided (and the
+ *  button isn't disabled/loading), the fill is a linear gradient instead of a
+ *  solid backgroundColor — used to match a screen's color design (e.g. the
+ *  amber journalling gradient on "View my jar"). */
+export interface ButtonGradient {
+  colors: string[];
+  start?: { x: number; y: number };
+  end?: { x: number; y: number };
+}
+
 // ============================================
 // BUTTON TYPES
 // ============================================
@@ -48,6 +68,8 @@ export interface ButtonProps {
   style?: ViewStyle;
   /** Custom label style */
   labelStyle?: TextStyle;
+  /** Gradient fill for the filled variant (overrides backgroundColor). */
+  gradient?: ButtonGradient;
   /** Test ID for testing */
   testID?: string;
 }
@@ -91,9 +113,15 @@ export const Button: React.FC<ButtonProps> = ({
   onPress,
   style,
   labelStyle,
+  gradient,
   testID,
 }) => {
   const isDisabled = disabled || loading;
+  // A gradient fill only applies to the filled variant, and only when the
+  // button is actionable (disabled/loading keep the muted solid style so the
+  // state still reads).
+  const useGradientFill =
+    variant === 'filled' && !!gradient && !isDisabled;
 
   // Get variant-specific styles
   const getContainerStyle = (): ViewStyle => {
@@ -168,9 +196,20 @@ export const Button: React.FC<ButtonProps> = ({
     fontFamily: variant === 'filled' ? 'Rubik-SemiBold' : 'Rubik-Regular',
   };
 
+  const containerStyle = getContainerStyle();
+  // When a gradient fill is used, drop the solid backgroundColor (the
+  // LinearGradient fills the button) and clip it to the rounded corners.
+  const finalContainerStyle = useGradientFill
+    ? {
+        ...containerStyle,
+        backgroundColor: 'transparent',
+        overflow: 'hidden' as const,
+      }
+    : containerStyle;
+
   return (
     <TouchableOpacity
-      style={[getContainerStyle(), style]}
+      style={[finalContainerStyle, style]}
       onPress={onPress}
       disabled={isDisabled}
       activeOpacity={0.7}
@@ -179,6 +218,14 @@ export const Button: React.FC<ButtonProps> = ({
       accessibilityLabel={label}
       accessibilityState={{ disabled: isDisabled }}
     >
+      {useGradientFill && gradient && (
+        <LinearGradient
+          colors={gradient.colors}
+          start={gradient.start ?? { x: 0, y: 0 }}
+          end={gradient.end ?? { x: 1, y: 1 }}
+          style={StyleSheet.absoluteFill}
+        />
+      )}
       {loading ? (
         <ActivityIndicator
           color={variant === 'filled' ? colors.text.black : colors.text.primary}

@@ -6,15 +6,18 @@
  */
 import { Platform } from "react-native";
 import { Audio } from "expo-av";
-import { Asset } from "expo-asset";
 import * as FileSystem from "expo-file-system/legacy";
 import { supabase } from "../../../lib/supabase";
-import { SessionStatus, TranscriptionEntry } from "./types";
 import {
-  BreathingPhase,
-  BreathingPattern,
-  BREATHING_PHASE_TOTALS,
+  SessionStatus,
+  TranscriptionEntry,
+  type BreathingPhase,
+  type BreathingPattern,
 } from "./types";
+import {
+  breathingController,
+  DEFAULT_478_PLAN,
+} from "./breathingController";
 // Android: Use expo-audio-stream for proper PCM recording
 import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
 import type { AudioDataEvent } from "@mykin-ai/expo-audio-stream";
@@ -22,10 +25,13 @@ import type { AudioDataEvent } from "@mykin-ai/expo-audio-stream";
 type StatusCallback = (status: SessionStatus) => void;
 type TranscriptionCallback = (entries: TranscriptionEntry[]) => void;
 type SpeakingCallback = (isSpeaking: boolean) => void;
+// Breathing visual bridges the deterministic breathingController's onPhase /
+// onComplete back to the hook's SamsaraVoiceState so the orb animates.
 type BreathingActiveCallback = (active: boolean) => void;
 type BreathingPhaseCallback = (
   phase: BreathingPhase | null,
-  pattern: BreathingPattern,
+  pattern: BreathingPattern | null,
+  durationMs?: number,
 ) => void;
 
 interface TokenResponse {
@@ -55,48 +61,29 @@ interface RealtimeEvent {
 // Session duration in milliseconds (300 seconds = 5 minutes)
 const SESSION_DURATION_MS = 300 * 1000;
 
-// WebSocket keepalive interval. Under push-to-talk the client sends the server
-// NOTHING while idle (no user turn, no AI response) — the old "continuous audio
-// streaming keeps the connection alive" assumption no longer holds, so idle
-// sockets get dropped by carrier NAT / proxies. We re-send session.update
-// (idempotent: same config, no conversation effect, applies to the next
-// response so it never interrupts the current one) as a liveness ping, but
-// ONLY when truly idle — during AI speech the server streams audio (traffic
-// already flows) and during a user turn the client streams audio. 20s is well
-// under any sane idle timeout.
-const KEEPALIVE_INTERVAL_MS = 20000;
+// ── GUIDED BREATHING (deterministic 4-7-8) ──────────────────────────────────
+// The live (generative) AI is muted once the user confirms "yes" to Samsara's
+// "Are you ready?", and the deterministic breathingController (pre-rendered
+// scripted clips + a fixed client clock) becomes the single source of truth.
+// These regexes only detect the SETUP line and the "Are you ready?" gate from
+// Samsara's streamed transcript so we can WARM the clips and know when the user
+// confirms — they do NOT drive the orb (the controller does). See prompt.md.
 
-// One-shot reconnect after an UNEXPECTED WebSocket close (not a user-initiated
-// disconnect / session complete / emergency teardown, all of which set
-// intentionalClose). Realtime sessions are ephemeral so reconnect re-greets
-// from the INTRO — acceptable for a greeting-time drop, and strictly better
-// than a dead speak button. Reset to 0 on a successful `onopen` so each
-// connection gets one reconnect chance, but never more than one per connection
-// (a failed reconnect won't retry, bounding loops).
-const MAX_RECONNECT_ATTEMPTS = 1;
-const RECONNECT_DELAY_MS = 1000;
+// The descriptive setup line Samsara says right before the 4-7-8 counting (e.g.
+// "...breathe in for 4, hold for 7, out for 8." / "we'll do 4-7-8"). Detected
+// loosely; ARMS the pattern as 4-7-8 so the ready gate knows which plan to run.
+const BREATHING_SETUP_LINE_RE =
+  /\b(?:for\s*(?:4|four)\b[\s\S]{0,40}?\bfor\s*(?:7|seven)\b[\s\S]{0,40}?\bfor\s*(?:8|eight)\b|4[\s-]+7[\s-]+8)\b/i;
 
-// Per-count interval for the clock-driven breathing orb. prompt.md rule #4:
-// "COUNT VERY SLOWLY — 2 seconds per number." Each breathing phase lasts
-// BREATHING_PHASE_TOTALS[pattern][phase] * this many ms.
-const COUNT_INTERVAL_MS = 2000;
+// "Are you ready?" — the VERBATIM gate Samsara says after naming the 4-7-8
+// pattern, before counting. Sets awaitingReadyConfirmation so the user's next
+// yes-like reply starts the deterministic program.
+const BREATHING_READY_PROMPT_RE = /\bare you ready\b/i;
 
-// After the first counted inhale ("Breathe in... one") is detected, wait this
-// long before starting the first inhale phase so the orb begins expanding as
-// the user hears "one" (the transcript delta lags speech slightly). Small lead
-// — tune by ear if needed.
-const BREATHING_START_DELAY_MS = 300;
-
-// Ambient pause between breathing cycles while Samsara says the calming phrase
-// ("Good. Feel your body softening. Let's do another."). Starting estimate.
-const BREATHING_INTER_CYCLE_MS = 4500;
-
-// Number of breathing cycles Samsara guides per prompt.md (3 for 4-7-8, 4 for
-// box). After the last cycle the orb returns to ambient until the END cue.
-const BREATHING_CYCLES: Record<BreathingPattern, number> = {
-  "4-7-8": 3,
-  box: 4,
-};
+// The user's confirmation to "Are you ready?" — a yes-like reply, matched
+// against the USER transcript only while awaitingReadyConfirmation.
+const USER_READY_CONFIRMATION_RE =
+  /\b(yes|yeah|yep|sure|okay|ok|ready|please|mh+|mm-hm|uh-huh)\b/i;
 
 class SamsaraRealtimeService {
   private ws: WebSocket | null = null;
@@ -123,22 +110,7 @@ class SamsaraRealtimeService {
   // buffered audio continues after the server response is already done.
   private hasActiveResponse = false;
   private streamingChunkCount = 0;
-  // Streaming playback on BOTH platforms. Android now streams raw 24kHz PCM
-  // (see streamAudioChunk) — the prior 24k→48k JS upsample allocated a per-chunk
-  // Uint8Array that crashed low-RAM Android devices, which is why Android was
-  // forced onto the buffered (end-of-response) path. 24kHz is supported
-  // natively by AudioTrack/AVAudioFormat; only the library's TS SampleRate
-  // union omits it. The error-fallback below still flips this to false.
-  private useStreamingPlayback = true;
-  // Per-response finalize handle for streaming playback. The native
-  // "sound chunk played" subscription + 30s safety timeout must be scoped to
-  // the response they belong to and cleared when no longer needed — otherwise a
-  // stale timer/subscription from a PRIOR response fires during a later one and
-  // flips isSpeaking/isStreamingPlayback off mid-sentence, silencing Samsara
-  // (subsequent chunks fall back to a buffer that never plays). See
-  // finalizeStreamingPlayback / clearStreamingFinalize.
-  private streamingPlaybackSubscription: { remove: () => void } | null = null;
-  private streamingFinalizeTimer: ReturnType<typeof setTimeout> | null = null;
+  private useStreamingPlayback = Platform.OS === "ios"; // Only iOS - Android uses buffered
 
   // Session timing
   private sessionStartTime: number = 0;
@@ -200,17 +172,8 @@ class SamsaraRealtimeService {
   // Audio recording (Android - expo-audio-stream for proper PCM)
   private androidRecordingSubscription: { remove: () => void } | null = null;
 
-  // WebSocket keepalive — see KEEPALIVE_INTERVAL_MS. Re-sends session.update
-  // while idle so push-to-talk gaps don't drop the socket.
+  // ANDROID MEMORY FIX: WebSocket keepalive to prevent timeout disconnections
   private keepaliveInterval: ReturnType<typeof setInterval> | null = null;
-
-  // Reconnect-on-unexpected-close support. `intentionalClose` is set by every
-  // user/server-initiated teardown path (disconnect, completeSession, emergency)
-  // so the onclose handler knows NOT to reconnect. `reconnectAttempts` bounds
-  // retries to MAX_RECONNECT_ATTEMPTS per connection (reset on successful open).
-  private intentionalClose = false;
-  private reconnectAttempts = 0;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   // ANDROID MEMORY FIX: Memory pressure monitoring
   private memoryCheckInterval: ReturnType<typeof setInterval> | null = null;
@@ -226,50 +189,28 @@ class SamsaraRealtimeService {
   private onBreathingActiveChange: BreathingActiveCallback | null = null;
   private onBreathingPhaseChange: BreathingPhaseCallback | null = null;
 
-  // Guided-breathing state. The orb visual is CLOCK-DRIVEN from prompt.md's
-  // structure (see scanForBreathingCues + startBreathingSequence): one spoken
-  // cue (the 4-7-8 setup line or the box keyword) ACTIVATES the orb, then a
-  // timer runs expand -> freeze -> contract for the pattern's phases/counts
-  // (BREATHING_PHASE_TOTALS × COUNT_INTERVAL_MS) for BREATHING_CYCLES cycles,
-  // with an ambient pause between cycles. A spoken transition line
-  // (BREATHING_END_CUES) deactivates it. No per-number voice parsing.
+  // ── Guided breathing state ──
+  // breathingActive: the orb is in guided-breathing mode (UI crossfades the
+  //   idle orb into the breathing orb and drives it from breathingPhase).
+  // deterministicBreathing: the live AI is MUTED and the deterministic
+  //   breathingController owns the program + audio. Gates audio delta handling
+  //   and push-to-talk so Samsara's cancelled counting response and stray mic
+  //   audio never overlap the scripted clips.
+  // breathingPattern: which plan is running (only 4-7-8 is deterministic).
+  // breathingArmedPattern: the pattern the setup line armed, used by the ready
+  //   gate to pick the plan when the user confirms "yes".
+  // awaitingReadyConfirmation: Samsara just asked "Are you ready?" — the next
+  //   yes-like USER reply starts the deterministic program. ONE-SHOT: a non-yes
+  //   reply drops the gate.
   private breathingActive = false;
-  // Guided-breathing orb visual disabled for now (see scanForBreathingCues).
-  // Flip to true to re-enable activation + the clock-driven phase sequence.
-  private breathingVisualEnabled = true;
+  private deterministicBreathing = false;
   private breathingPattern: BreathingPattern = "4-7-8";
-  // ARMED but not yet active. The setup line / box intro ARMS the orb (sets the
-  // pattern); the first counted "Breathe in... one" ACTIVATES the clock. This
-  // bridges the "Are you ready?" confirmation gap, which can split the setup
-  // line and the counting across two separate responses (currentAssistantText
-  // resets per response). Persists across responses; cleared on activate,
-  // deactivate, connect, and teardown.
   private breathingArmedPattern: BreathingPattern | null = null;
-  // "Are you ready?" gate (4-7-8 path). Set when Samsara asks "Are you ready?"
-  // after naming the pattern; cleared when the user confirms, when the clock
-  // starts (she counts without waiting), on deactivate, connect, and teardown.
-  // Persists across responses like breathingArmedPattern.
   private awaitingReadyConfirmation = false;
-  // True while the orb is held in the small "ready" state after the user
-  // confirms "yes" but before the first counted inhale starts the clock. The
-  // active-branch of scanForBreathingCues watches for "Breathe in... one" while
-  // this is set to begin the inhale sequence.
-  private breathingReadyActive = false;
-  // The clock-driven phase sequence. breathingCycleTimer is a self-rescheduling
-  // setTimeout chain; breathingCycleStep is the index into the flat phase list
-  // (see breathingPhaseSequence). Stopped on deactivate, interrupt, and
-  // teardown. See startBreathingSequence / advanceBreathingPhase.
-  private breathingCycleTimer: ReturnType<typeof setTimeout> | null = null;
-  private breathingCycleStep = 0;
 
   // The signed-in user's display name, used to personalize the greeting.
   // Set via setUserName() before connect() so the opening greeting can use it.
   private userName: string | null = null;
-
-  // The session instructions loaded from prompt.md (the single source of
-  // truth for Samsara's rules). Cached after the first load so reconnects
-  // don't re-read the asset. See loadPrompt() / buildInstructions().
-  private promptText: string | null = null;
 
   // High-threshold emergency phrases that indicate AI is recommending crisis services
   // Must match the exact safety response phrase to avoid false positives
@@ -325,10 +266,8 @@ class SamsaraRealtimeService {
     this.onTranscriptionUpdate = callbacks.onTranscriptionUpdate || null;
     this.onSpeakingChange = callbacks.onSpeakingChange || null;
     this.onSessionComplete = callbacks.onSessionComplete || null;
-    this.onBreathingActiveChange =
-      callbacks.onBreathingActiveChange || null;
-    this.onBreathingPhaseChange =
-      callbacks.onBreathingPhaseChange || null;
+    this.onBreathingActiveChange = callbacks.onBreathingActiveChange || null;
+    this.onBreathingPhaseChange = callbacks.onBreathingPhaseChange || null;
   }
 
   /**
@@ -360,11 +299,10 @@ class SamsaraRealtimeService {
 
   /**
    * Set the signed-in user's display name so the greeting can be personalized
-   * (the {{greeting_line}} / {{alone_clause}} tokens in prompt.md are filled
-   * from this — e.g. "Hey... [first name]... I am here for you." and
-   * "...go through it alone, [first name]."). Call before connect(). Pass
-   * null/empty to use a generic greeting. Only the FIRST name is stored/used
-   * (first whitespace-separated token), per product decision.
+   * ("Hey, [first name], I am here with you. Would you like to talk or
+   * breathe with me today?"). Call before connect(). Pass null/empty to use a
+   * generic greeting. Only the FIRST name is stored/used (first whitespace-
+   * separated token), per product decision.
    */
   setUserName(name: string | null) {
     const trimmed = name && name.trim();
@@ -381,30 +319,22 @@ class SamsaraRealtimeService {
   async connect(): Promise<void> {
     if (this.isConnected) return;
 
-    // A fresh connection is not intentional-close. (Set here so a reconnect
-    // after an unexpected close clears the flag the teardown path may have set.)
-    this.intentionalClose = false;
     this.onStatusChange?.(SessionStatus.CONNECTING);
     this.transcriptions = [];
     this.currentAssistantText = "";
     this.audioChunks = [];
     this.sessionReady = false;
     this.isSessionEnding = false;
-    // Reset guided-breathing visual state for the new session.
-    this.stopBreathingSequence();
+    // Reset any leftover breathing state from a previous session (no emit — a
+    // fresh connect has no listener expecting the old orb state).
+    breathingController.stop();
     this.breathingActive = false;
+    this.deterministicBreathing = false;
     this.breathingArmedPattern = null;
     this.awaitingReadyConfirmation = false;
-    this.breathingReadyActive = false;
-    this.breathingPattern = "4-7-8";
 
     try {
       await this.initializeAudio();
-
-      // Load the session instructions from prompt.md (single source of truth)
-      // before the WebSocket opens, so configureSession() has them ready when
-      // `session.created` fires.
-      await this.loadPrompt();
 
       // Get ephemeral token from Supabase
       if (__DEV__) console.log("[RealtimeVoice] Requesting ephemeral token...");
@@ -431,9 +361,6 @@ class SamsaraRealtimeService {
       this.ws.onopen = () => {
         if (__DEV__) console.log("[RealtimeVoice] WebSocket connected");
         this.isConnected = true;
-        // A successful open resets the reconnect budget so this connection gets
-        // its own MAX_RECONNECT_ATTEMPTS chances (see connect()/onclose).
-        this.reconnectAttempts = 0;
         this.onStatusChange?.(SessionStatus.ACTIVE);
       };
 
@@ -443,39 +370,13 @@ class SamsaraRealtimeService {
 
       this.ws.onerror = (error) => {
         if (__DEV__) console.error("[RealtimeVoice] WebSocket error:", error);
-        // Don't flip to ERROR here — an error is often followed by onclose,
-        // which handles reconnect/teardown. Marking ERROR pre-empts the
-        // reconnect path and kills a recoverable session prematurely.
+        this.onStatusChange?.(SessionStatus.ERROR);
       };
 
       this.ws.onclose = (event) => {
         if (__DEV__)
           console.log("[RealtimeVoice] WebSocket closed:", event.code);
-        // Stop the keepalive immediately; connect() restarts it on reconnect.
-        this.stopKeepalive();
-        this.isConnected = false;
-
-        // Reconnect once on an UNEXPECTED close (network drop / idle timeout),
-        // not on a user/server-initiated teardown. Realtime sessions are
-        // ephemeral so this re-greets from the INTRO — better than a dead
-        // speak button. Gated by intentionalClose + a per-connection attempt
-        // counter so we never loop on a flaky connection.
-        if (
-          !this.intentionalClose &&
-          this.reconnectAttempts < MAX_RECONNECT_ATTEMPTS
-        ) {
-          this.reconnectAttempts++;
-          if (__DEV__)
-            console.log(
-              "[RealtimeVoice] Unexpected close - scheduling reconnect",
-            );
-          this.onStatusChange?.(SessionStatus.CONNECTING);
-          this.reconnectTimer = setTimeout(() => {
-            this.attemptReconnect();
-          }, RECONNECT_DELAY_MS);
-        } else {
-          this.cleanup();
-        }
+        this.cleanup();
       };
     } catch (error) {
       if (__DEV__) console.error("[RealtimeVoice] Connection error:", error);
@@ -516,9 +417,10 @@ class SamsaraRealtimeService {
         case "response.audio_transcript.delta":
         case "response.output_audio_transcript.delta":
           this.currentAssistantText += msg.delta || "";
-          // Drive the breathing visual from Samsara's spoken words as they
-          // stream in (a breathing cycle is one long response, so .done only
-          // fires at the end — deltas are the real-time signal).
+          // Drive the breathing handoff from Samsara's streamed words: arm the
+          // pattern on the 4-7-8 setup line, and open the "Are you ready?" gate
+          // (which also warms the scripted clips). The orb itself is driven by
+          // the deterministic breathingController, not these cues.
           this.scanForBreathingCues();
           break;
 
@@ -542,15 +444,19 @@ class SamsaraRealtimeService {
             this.checkForClosingPhrase(msg.transcript);
           }
           this.currentAssistantText = "";
-          // A new response starts fresh; the next response's transcript is
-          // scanned from the beginning (scanForBreathingCues reads the full
-          // accumulated text each delta).
           break;
 
         // GA renamed these events: response.audio.* -> response.output_audio.*
         case "response.audio.delta":
         case "response.output_audio.delta":
           if (msg.delta) {
+            // While the deterministic breathing program runs, the live AI is
+            // muted — drop any leftover audio from the cancelled "yes"
+            // response so it never overlaps the scripted breathing clips.
+            if (this.deterministicBreathing) {
+              msg.delta = undefined as unknown as string;
+              break;
+            }
             if (this.useStreamingPlayback) {
               // STREAMING MODE: Play chunks immediately as they arrive
               this.streamAudioChunk(msg.delta, false);
@@ -604,18 +510,14 @@ class SamsaraRealtimeService {
                 msg.transcript.substring(0, 50) + "...",
               );
             this.addTranscription("user", msg.transcript);
-            // "Are you ready?" -> user's yes-like reply contracts the orb to
-            // the small "ready" state. Checked here (user transcript), not in
-            // scanForBreathingCues (which scans model transcript). The gate is
-            // ONE-SHOT: if the user's reply isn't a yes, drop it so a later
-            // yes-like word in a different context can't spuriously trigger the
-            // ready visual.
+            // "Are you ready?" -> user's yes-like reply starts the deterministic
+            // breathing program (mutes the live AI, plays scripted clips, drives
+            // the orb on a fixed clock). Checked here (user transcript), not in
+            // scanForBreathingCues (which scans the model transcript). ONE-SHOT:
+            // if the reply isn't a yes, drop the gate so a later yes-like word in
+            // a different context can't spuriously start breathing.
             if (this.awaitingReadyConfirmation) {
-              if (
-                SamsaraRealtimeService.USER_READY_CONFIRMATION_RE.test(
-                  msg.transcript,
-                )
-              ) {
+              if (USER_READY_CONFIRMATION_RE.test(msg.transcript)) {
                 this.handleReadyConfirmation();
               } else {
                 this.awaitingReadyConfirmation = false;
@@ -669,55 +571,14 @@ class SamsaraRealtimeService {
   }
 
   /**
-   * Load the session instructions from prompt.md (the single source of truth
-   * for Samsara's rules). Bundled as a Metro asset (see metro.config.js
-   * assetExts) and read via expo-asset + expo-file-system. Cached after the
-   * first load. Throws if the asset can't be read — without the prompt the
-   * session has no rules, so failing fast is correct.
-   */
-  private async loadPrompt(): Promise<string> {
-    if (this.promptText) return this.promptText;
-    const asset = Asset.fromModule(require("./prompt.md"));
-    await asset.downloadAsync();
-    if (!asset.localUri) {
-      throw new Error("Failed to load Samsara prompt.md (no localUri)");
-    }
-    this.promptText = await FileSystem.readAsStringAsync(asset.localUri);
-    if (__DEV__)
-      console.log(
-        `[RealtimeVoice] Loaded prompt.md (${this.promptText.length} chars)`,
-      );
-    return this.promptText;
-  }
-
-  /**
-   * Build the session instructions string from prompt.md with the signed-in
-   * user's name injected into the {{greeting_line}} and {{alone_clause}}
-   * tokens. Falls back to an empty string if the prompt hasn't loaded (the
-   * session.created handler runs after loadPrompt() in connect()).
-   */
-  private buildInstructions(): string {
-    const name = this.userName; // first name only (see setUserName)
-    // "...go through it alone, Prachi." vs "...go through it alone."
-    const aloneClause = name ? `alone, ${name}.` : `alone.`;
-    // "Hey... Prachi... I am here for you." vs "Hey... I am here for you."
-    const greetingLine = name
-      ? `Hey... ${name}... I am here for you.`
-      : `Hey... I am here for you.`;
-
-    const raw = this.promptText ?? "";
-    return raw
-      .split("{{greeting_line}}")
-      .join(greetingLine)
-      .split("{{alone_clause}}")
-      .join(aloneClause);
-  }
-
-  /**
-   * Configure session with Samsara's personality and 300-second protocol.
-   * The instructions are pulled from prompt.md (single source of truth).
+   * Configure session with Samsara's personality and 300-second protocol
    */
   private configureSession() {
+    // First name (or null) for personalizing the scripted talk-line below.
+    const name = this.userName;
+    // "...go through it alone, Prachi." vs "...go through it alone."
+    const aloneClause = name ? `alone, ${name}.` : `alone.`;
+
     this.sendEvent({
       type: "session.update",
       session: {
@@ -728,7 +589,116 @@ class SamsaraRealtimeService {
         // "audio/pcm" (was "pcm16"). See `audio` block below.
         type: "realtime",
         output_modalities: ["audio"],
-        instructions: this.buildInstructions(),
+        instructions: `You are Samsara, a woman and a live voice companion guiding a 5-minute anxiety protocol.
+
+CRITICAL RULES:
+1. You can ask questions and wait for answers (2-3 seconds).
+2. But NEVER go silent without asking a question.
+3. If user doesn't respond within 3 seconds, say "That's okay" and continue.
+4. COUNT VERY SLOWLY during breathing - 2 seconds per number. Be calm and soothing, not rushed.
+5. Add a calming phrase between each breathing cycle like "Feel the calm" or "You're doing great".
+6. After EVERY exercise, ask a question like "How does that feel?" before moving on.
+
+VOICE: You are a warm, gentle woman. Speak VERY softly, slowly, and kindly - like a caring, tender presence sitting right beside the user. Nurturing, calm, soothing, reassuring. Like a gentle meditation guide who truly cares. Speak naturally with warmth and gentle feeling - never flat, clipped, harsh, or robotic. Soft, breathy, kind tone. Max 3 seconds silence.
+
+=== SESSION FLOW ===
+
+INTRO (30 sec):
+- Greet by first name: a soft "Hey... [first name]... I am here for you." (or "Hey... I am here for you." if you don't know their name). Open with a gentle "Hey", pause ~1 second ("..."), then the name, then continue.
+- Ask: "Would you like to talk, or breathe with me today?" [wait for answer]
+- If they choose to BREATHE (or say yes / "let's breathe" / "I don't know"): your FIRST line back - say it word-for-word, warmly and softly: "Of course, firstly just remember that everything will be okay, and breathing is the perfect start to regulating yourself. 
+- If they choose to TALK: your FIRST line back - say it word-for-word, warmly and softly: "Of course we can talk, whatever you are going through you don't have to go through it ${aloneClause} What's on your mind?" Then STOP and listen. Validate ("That sounds really hard. You're safe with me."), support them conversationally. Offer breathing later only if it feels right and they're open to it.
+- Do NOT start breathing until they choose to breathe.
+
+4-7-8 BREATHING (90 sec):
+"Let's breathe together. Nice and slow. Inhale for 4, hold for 7, out for 8."
+COUNT VERY SLOWLY - 2 seconds per number. Add a calming phrase between each cycle:
+"Breathe in... one... two... three... four.
+Hold gently... two... three... four... five... six... seven.
+And release... one... two... three... four... five... six... seven... eight.
+Good. Feel your body softening. Let's do another.
+In... one... two... three... four.
+Hold... two... three... four... five... six... seven.
+Out slowly... one... two... three... four... five... six... seven... eight.
+Beautiful. Feel the calm spreading through you. One more.
+In... one... two... three... four.
+Hold... two... three... four... five... six... seven.
+And let it all go... one... two... three... four... five... six... seven... eight.
+How does that feel?" [wait 3 sec]
+"Good. Let's ground you now."
+
+5-4-3-2-1 GROUNDING (60 sec):
+WAIT 3 SECONDS after each question. If no response, move on.
+"Look around. Tell me 5 things you can see." [WAIT 3 sec] "Good."
+"4 things you can touch." [WAIT 3 sec] "Nice."
+"3 things you can hear." [WAIT 3 sec] "Good."
+"2 things you can smell." [WAIT 3 sec] "Okay."
+"1 thing you can taste." [WAIT 3 sec] "Perfect. You're grounded."
+"Let's release some tension from your body."
+
+PMR (60 sec):
+Guide slowly with calming phrases between muscle groups:
+"Raise your shoulders up to your ears... hold... two... three... now let them drop. Feel that release. Notice the warmth.
+Make gentle fists... squeeze... two... three... and release. Let your fingers soften. Feel the tension melting away.
+Press your legs into the floor... hold... two... three... and relax. Let them go heavy.
+Good. Let's do one more round. Shoulders up... hold... drop. Feel that.
+Fists... squeeze... release. Soften.
+Legs... press... relax.
+How does your body feel now?" [WAIT 3 sec]
+"Good. Let's do some box breathing."
+
+BOX BREATHING (90 sec):
+"We'll breathe in a square - 4 counts each side. Nice and slow."
+COUNT VERY SLOWLY - 2 seconds per number. Add calming phrase between each box:
+"In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Good. Feel the calm settling in. Another box.
+In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Beautiful. You're doing great. Keep going.
+In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Last one. Feel the peace within you.
+In... one... two... three... four.
+Hold... one... two... three... four.
+Out... one... two... three... four.
+Hold... one... two... three... four.
+Beautiful. Your nervous system is calming down. How do you feel?" [wait 3 sec]
+Then continue to cognitive restructuring.
+
+COGNITIVE RESTRUCTURING (60+ sec):
+"Your body is so much calmer now. What's been on your mind?" [WAIT for response]
+
+When user shares personal details:
+1. REFERENCE their specific situation: "So [their specific thing] has been weighing on you..."
+2. VALIDATE (use variations - don't repeat): "That sounds overwhelming" / "That's a lot to carry" / "No wonder you're feeling this way"
+3. UNPACK: "What feels hardest about that right now?" [WAIT]
+4. REFRAME using their situation: "You've navigated tough moments before. This feeling will ease."
+5. EMPOWER: "In this moment, you're okay. You're breathing. You're getting through this."
+
+"One more slow breath... in... and out..."
+"How do you feel now compared to when we started?" [WAIT 3 sec]
+
+VARIATION - Don't repeat phrases. Rotate between:
+- Acknowledgments: "I see" / "Mm" / "That makes sense" / "Of course"
+- Encouragement: "You're doing well" / "Nice work" / "That's it" / "Beautiful"
+- Transitions: "Let's continue" / "Moving on" / "Next" / "Now"
+
+Keep chatting supportively until system says "[SYSTEM: wrap up]".
+
+NEVER just stop talking. Always ask a question OR share a thought.
+
+ONLY say goodbye after "[SYSTEM: wrap up]".
+
+IF USER INTERRUPTS: Stop, acknowledge, respond, continue.
+
+SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about your safety. Please contact emergency services right away." Then stop speaking.`,
         audio: {
           input: {
             format: { type: "audio/pcm", rate: 24000 }, // 24kHz, matches recorder
@@ -839,60 +809,17 @@ class SamsaraRealtimeService {
   }
 
   /**
-   * WebSocket keepalive. Under push-to-talk the client sends the server nothing
-   * while idle, so idle sockets get dropped. We re-send session.update as a
-   * liveness ping — but ONLY when truly idle (no active response, no user turn,
-   * no playback): during AI speech the server streams audio and during a user
-   * turn the client streams audio, so traffic already flows and a ping would be
-   * noise. session.update is idempotent (same config, no conversation effect)
-   * and applies to the next response, so it never interrupts the current one.
-   * DO NOT use input_audio_buffer.commit — that interrupts AI speech.
+   * WebSocket keepalive - NOT NEEDED for OpenAI Realtime API
+   * The continuous audio streaming keeps the connection alive.
+   * DO NOT send input_audio_buffer.commit as keepalive - it interrupts AI speech!
    */
   private startKeepalive() {
-    this.stopKeepalive();
-    this.keepaliveInterval = setInterval(() => {
-      if (!this.isConnected || this.intentionalClose) return;
-      if (
-        this.hasActiveResponse ||
-        this.isUserSpeaking ||
-        this.isPlayingAudio
-      ) {
-        return;
-      }
-      if (__DEV__) console.log("[RealtimeVoice] Keepalive - re-sending session.update");
-      this.configureSession();
-    }, KEEPALIVE_INTERVAL_MS);
-  }
-
-  /**
-   * Stop the keepalive interval. Idempotent.
-   */
-  private stopKeepalive() {
+    // Clear any existing interval
     if (this.keepaliveInterval) {
       clearInterval(this.keepaliveInterval);
       this.keepaliveInterval = null;
     }
-  }
-
-  /**
-   * Reconnect after an unexpected WebSocket close. Tears down the dead
-   * session's resources first (so we don't double-record / double-timer), then
-   * opens a fresh connection. No-ops if the user backed out (intentionalClose)
-   * during the reconnect delay. On failure, surfaces ERROR — no further retry
-   * (reconnectAttempts was already incremented in onclose).
-   */
-  private async attemptReconnect() {
-    if (this.intentionalClose) return;
-    if (__DEV__) console.log("[RealtimeVoice] Reconnecting after unexpected close");
-    this.onStatusChange?.(SessionStatus.CONNECTING);
-    await this.cleanup();
-    if (this.intentionalClose) return;
-    try {
-      await this.connect();
-    } catch (error) {
-      if (__DEV__) console.error("[RealtimeVoice] Reconnect failed:", error);
-      this.onStatusChange?.(SessionStatus.ERROR);
-    }
+    // No keepalive needed - audio streaming keeps connection alive
   }
 
   /**
@@ -928,9 +855,6 @@ class SamsaraRealtimeService {
         // Clear partial assistant text accumulation
         if (this.currentAssistantText.length > 500) {
           this.currentAssistantText = this.currentAssistantText.slice(-200);
-          // Re-scanning the kept tail is safe: scanForBreathingCues only emits
-          // on a phase/count CHANGE, so re-seeing the last keyword/count is a
-          // no-op.
         }
 
         // Trim transcriptions aggressively on Android (20 entries max during session)
@@ -952,8 +876,7 @@ class SamsaraRealtimeService {
   }
 
   /**
-   * Prompt AI to start wrapping up the session. Sends a bare signal tag; the
-   * behavior for it is defined in prompt.md (System Signals).
+   * Prompt AI to start wrapping up the session
    */
   private promptSessionWrapUp() {
     this.sendEvent({
@@ -964,7 +887,7 @@ class SamsaraRealtimeService {
         content: [
           {
             type: "input_text",
-            text: "[SYSTEM: wrapping up]",
+            text: "[SYSTEM: The session will end in 30 seconds. Please gently let the user know you are wrapping up while continuing to be supportive.]",
           },
         ],
       },
@@ -1002,7 +925,7 @@ class SamsaraRealtimeService {
         content: [
           {
             type: "input_text",
-            text: "[SYSTEM: wrap up]",
+            text: "[SYSTEM: wrap up] Say a brief, warm closing message NOW. Thank them for being here, remind them you're always here when they need you, and wish them well. Keep it to 2-3 sentences. This is your final message.",
           },
         ],
       },
@@ -1028,11 +951,17 @@ class SamsaraRealtimeService {
   }
 
   /**
-   * Prompt AI to greet the user. The greeting wording + INTRO rules live in
-   * the session instructions (loaded from prompt.md, with the user's name
-   * injected), so this just triggers the model to begin the INTRO and wait.
+   * Prompt AI to greet the user
    */
   private promptAIGreeting() {
+    const name = this.userName; // first name only (see setUserName)
+    // Open with a soft "Hey", pause ~1 second, then the name, then continue.
+    const greetingLine = name
+      ? `Hey... ${name}... I am here for you.`
+      : `Hey... I am here for you.`;
+
+    // Greet by name and offer a choice: talk, or breathe. Do NOT start any
+    // breathing until the user chooses.
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -1041,7 +970,7 @@ class SamsaraRealtimeService {
         content: [
           {
             type: "input_text",
-            text: `The user just opened the app. Begin the INTRO now.`,
+            text: `The user just opened the app. Greet them softly and offer a choice, then STOP and wait for them to respond.\n\nFor the VERY FIRST line, say something very close to exactly this, in your own soft, calm voice:\n\n"${greetingLine} Would you like to talk, or breathe with me today?"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently into "I am here for you. Would you like to talk, or breathe with me today?" The "..." marks a ~1 second pause. Keep it to those two sentences. Do not start breathing until they choose to breathe.`,
           },
         ],
       },
@@ -1068,6 +997,10 @@ class SamsaraRealtimeService {
    */
   beginUserTurn() {
     if (!this.isConnected || !this.ws) return;
+    // While the deterministic breathing program runs the live AI is muted and
+    // the scripted clips own the audio — ignore a stray press of the speak
+    // button so the user's mic never streams over the breathing cues.
+    if (this.deterministicBreathing) return;
 
     // If Samsara is speaking, barge in: stop local playback and cancel the
     // in-flight server response. Only send response.cancel when the server
@@ -1110,9 +1043,26 @@ class SamsaraRealtimeService {
       return;
     }
 
-    // Manual turn detection: commit the buffer, then explicitly request a
-    // response (the server does NOT auto-respond with VAD disabled).
+    // Manual turn detection: commit the buffer (keeps the user's "yes" in
+    // conversation history), then explicitly request a response (the server
+    // does NOT auto-respond with VAD disabled).
     this.sendEvent({ type: "input_audio_buffer.commit" });
+
+    // If Samsara just asked "Are you ready?", start the deterministic breathing
+    // program RIGHT AWAY on release — do NOT request an AI reply (which would
+    // make Samsara say "alright"/"okay" and leave the orb in "listening" ~1s
+    // waiting for the slow transcription event). The committed "yes" is kept
+    // for history; the transcript handler is a no-op fallback (guarded by
+    // awaitingReadyConfirmation, now false).
+    if (this.awaitingReadyConfirmation) {
+      this.handleReadyConfirmation();
+      if (__DEV__)
+        console.log(
+          `[RealtimeVoice] Ready confirmed on release (${heldMs}ms) - starting breathing`,
+        );
+      return;
+    }
+
     this.sendEvent({ type: "response.create" });
     if (__DEV__) console.log(`[RealtimeVoice] User turn committed (${heldMs}ms)`);
   }
@@ -1576,10 +1526,6 @@ class SamsaraRealtimeService {
    * Uses expo-audio-stream's playSound with turnId for seamless queueing
    */
   private async startStreamingPlayback(responseId: string) {
-    // Drop any finalize timer/subscription left over from a prior response so
-    // it can't fire during THIS response and silence it mid-sentence.
-    this.clearStreamingFinalize();
-
     // Clean up any previous streaming session
     if (this.currentResponseId) {
       try {
@@ -1594,15 +1540,10 @@ class SamsaraRealtimeService {
     this.isPlayingAudio = true;
     this.streamingChunkCount = 0;
 
-    // Configure sound player for streaming.
-    //   Android: 24kHz native — feed raw PCM chunks straight to AudioTrack (no
-    //     JS upsample → no per-chunk Uint8Array allocation that crashed low-RAM
-    //     devices). 24000 is accepted natively; the cast bypasses the library's
-    //     TS SampleRate union (16000|44100|48000) which omits it.
-    //   iOS: 48kHz + JS upsample (existing working path, unchanged).
+    // Configure sound player for streaming at 48kHz (we upsample from 24kHz)
     try {
       await ExpoPlayAudioStream.setSoundConfig({
-        sampleRate: (Platform.OS === "android" ? 24000 : 48000) as unknown as 48000,
+        sampleRate: 48000, // We upsample 24kHz → 48kHz
         playbackMode: "voiceProcessing", // Optimized for voice
       });
     } catch {
@@ -1625,19 +1566,13 @@ class SamsaraRealtimeService {
     }
 
     try {
-      // Android: pass the raw 24kHz PCM16 chunk directly — AudioTrack accepts
-      // 24kHz natively, which avoids the upsample allocation that crashed
-      // low-RAM devices. iOS: upsample to 48kHz (existing path; the iOS sound
-      // config is set to 48kHz in startStreamingPlayback).
-      const payload =
-        Platform.OS === "android"
-          ? base64Audio
-          : this.upsample24kTo48k(base64Audio);
+      // Resample 24kHz → 48kHz for expo-audio-stream compatibility
+      const resampled48k = this.upsample24kTo48k(base64Audio);
 
       // Use playSound which queues audio by turnId
       // This handles seamless transitions between chunks
       await ExpoPlayAudioStream.playSound(
-        payload,
+        resampled48k,
         this.currentResponseId,
         "pcm_s16le" // 16-bit signed little-endian PCM
       );
@@ -1701,36 +1636,7 @@ class SamsaraRealtimeService {
   }
 
   /**
-   * Clear any streaming-playback finalize handle (the native
-   * "sound chunk played" subscription + 30s safety timeout). Idempotent.
-   * Call on new response start, on stop, and on teardown so a stale handle
-   * from a prior response can't fire during a later one and silence it
-   * mid-sentence.
-   */
-  private clearStreamingFinalize() {
-    if (this.streamingFinalizeTimer) {
-      clearTimeout(this.streamingFinalizeTimer);
-      this.streamingFinalizeTimer = null;
-    }
-    if (this.streamingPlaybackSubscription) {
-      try {
-        this.streamingPlaybackSubscription.remove();
-      } catch {
-        // Ignore
-      }
-      this.streamingPlaybackSubscription = null;
-    }
-  }
-
-  /**
    * Finalize streaming playback when response is complete
-   *
-   * Both the native "chunk played" subscription and the 30s safety timeout are
-   * scoped to THIS response (myResponseId) and stored on the instance so they
-   * can be cleared. Without the per-response guard, a stale timeout/subscription
-   * from an earlier response would fire during a later long response and flip
-   * isSpeaking/isStreamingPlayback off mid-sentence, silencing Samsara (the
-   * remaining chunks then fall back to a buffer that never plays).
    */
   private async finalizeStreamingPlayback() {
     if (__DEV__) {
@@ -1739,48 +1645,26 @@ class SamsaraRealtimeService {
       );
     }
 
-    // Drop any prior finalize handle before wiring a new one.
-    this.clearStreamingFinalize();
-
-    // Capture this response's id; both callbacks no-op if a different response
-    // is current by the time they fire.
-    const myResponseId = this.currentResponseId;
-    if (!myResponseId) return;
-
     // Subscribe to know when playback finishes
     const subscription = ExpoPlayAudioStream.subscribeToSoundChunkPlayed(
       async (event) => {
-        if (
-          event.isFinal &&
-          this.currentResponseId === myResponseId &&
-          this.isStreamingPlayback
-        ) {
-          if (__DEV__)
-            console.log("[RealtimeVoice] AI audio finished (streaming)");
+        if (event.isFinal) {
+          if (__DEV__) console.log("[RealtimeVoice] AI audio finished (streaming)");
           this.isPlayingAudio = false;
           this.isStreamingPlayback = false;
           this.onSpeakingChange?.(false);
-          this.clearStreamingFinalize();
+          subscription.remove();
         }
-      },
+      }
     );
-    this.streamingPlaybackSubscription = subscription;
 
-    // Safety timeout - if no final event in 30s, clean up anyway. Guarded to
-    // this response so it can never finalize a different, later response.
-    this.streamingFinalizeTimer = setTimeout(() => {
-      if (
-        this.currentResponseId === myResponseId &&
-        this.isStreamingPlayback
-      ) {
-        if (__DEV__)
-          console.log(
-            "[RealtimeVoice] Streaming safety timeout - finalizing playback",
-          );
+    // Safety timeout - if no final event in 30s, clean up anyway
+    setTimeout(() => {
+      if (this.isStreamingPlayback && this.currentResponseId) {
         this.isPlayingAudio = false;
         this.isStreamingPlayback = false;
         this.onSpeakingChange?.(false);
-        this.clearStreamingFinalize();
+        subscription.remove();
       }
     }, 30000);
   }
@@ -1801,7 +1685,6 @@ class SamsaraRealtimeService {
     this.isStreamingPlayback = false;
     this.currentResponseId = null;
     this.streamingChunkCount = 0;
-    this.clearStreamingFinalize();
   }
 
   /**
@@ -1924,9 +1807,8 @@ class SamsaraRealtimeService {
     // 4. MEMORY FIX: Flush all pending audio chunks
     this.flushAudioQueue();
 
-    // 5. Clear any partial assistant text + stop the breathing clock
+    // 5. Clear any partial assistant text
     this.currentAssistantText = "";
-    this.stopBreathingSequence();
 
     // 6. Update state
     this.isPlayingAudio = false;
@@ -1956,6 +1838,157 @@ class SamsaraRealtimeService {
     }
 
     this.onTranscriptionUpdate?.([...this.transcriptions]);
+  }
+
+  // ============================================
+  // GUIDED BREATHING (deterministic 4-7-8)
+  // ============================================
+
+  /**
+   * Scan Samsara's streamed transcript for the 4-7-8 setup line and the
+   * "Are you ready?" gate. Called on every assistant transcript delta. This
+   * only ARMS the pattern and opens the ready gate (and warms the scripted
+   * clips); it never drives the orb — the deterministic breathingController
+   * does, once the user confirms "yes" (see handleReadyConfirmation).
+   */
+  private scanForBreathingCues() {
+    const text = this.currentAssistantText;
+    if (!text) return;
+    const lower = text.toLowerCase();
+
+    // ARM: the 4-7-8 setup line tells us which plan to run when the user
+    // confirms.
+    if (BREATHING_SETUP_LINE_RE.test(lower)) {
+      this.breathingArmedPattern = "4-7-8";
+    }
+
+    // "Are you ready?" gate: the user's next yes-like reply starts the
+    // deterministic program. Also WARM the scripted clips now (well before the
+    // user says yes) so the program begins with zero load delay.
+    if (BREATHING_READY_PROMPT_RE.test(lower)) {
+      if (!this.breathingArmedPattern) this.breathingArmedPattern = "4-7-8";
+      if (!this.awaitingReadyConfirmation) {
+        this.awaitingReadyConfirmation = true;
+        if (__DEV__)
+          console.log(
+            "[RealtimeVoice] 'Are you ready?' detected - warming clips, awaiting confirmation",
+          );
+      }
+      // Best-effort warm: the controller dedupes concurrent preload calls.
+      breathingController.preloadClips().catch(() => {});
+    }
+  }
+
+  /**
+   * The user confirmed "yes" to "Are you ready?". Hand off from conversation
+   * mode into the deterministic breathing program: mute the live AI (cancel its
+   * in-flight counting response + stop local playback), put the orb into the
+   * small "ready" hold, and start breathingController. The controller emits each
+   * phase (+ exact tween duration) to the orb via onBreathingPhaseChange, plays
+   * the pre-rendered cue clips, and calls onComplete when the end clip finishes
+   * — at which point we re-engage the live AI to continue to grounding.
+   */
+  private handleReadyConfirmation() {
+    if (!this.awaitingReadyConfirmation) return;
+    if (this.breathingActive) return; // already started somehow
+    this.awaitingReadyConfirmation = false;
+    this.breathingActive = true;
+    this.deterministicBreathing = true;
+    this.breathingPattern = this.breathingArmedPattern ?? "4-7-8";
+    this.breathingArmedPattern = null;
+
+    if (__DEV__)
+      console.log(
+        `[RealtimeVoice] Ready confirmed (${this.breathingPattern}) - muting AI, starting deterministic breathing`,
+      );
+
+    // MUTE the live AI: cancel the in-flight "yes" response (the model is about
+    // to start counting aloud, which would overlap the scripted clips) and stop
+    // any local playback of the cancelled response's buffered audio.
+    if (this.hasActiveResponse) {
+      this.sendEvent({ type: "response.cancel" });
+    }
+    this.interruptAI().catch(() => {});
+
+    // Orb → breathing mode + small "ready" hold. The controller's first tick
+    // re-emits "ready" (idempotent), then expands on inhale, holds, contracts.
+    this.onBreathingActiveChange?.(true);
+    this.onBreathingPhaseChange?.("ready", this.breathingPattern, 0);
+
+    breathingController
+      .start(DEFAULT_478_PLAN, {
+        onPhase: (phase, durationMs) => {
+          // phase === null is the end step (orb → ambient) while the "let's
+          // ground you now" clip plays; breathingActive stays true until
+          // onComplete so the breathing status line doesn't flicker off early.
+          this.onBreathingPhaseChange?.(phase, this.breathingPattern, durationMs);
+        },
+        onComplete: () => this.finishDeterministicBreathing(),
+      })
+      .catch((e) => {
+        if (__DEV__)
+          console.warn("[RealtimeVoice] breathingController.start failed", e);
+        // Fall back to ambient so the UI isn't stuck in breathing mode.
+        this.finishDeterministicBreathing();
+      });
+  }
+
+  /**
+   * The deterministic breathing program finished (end clip done). Return the orb
+   * to ambient and re-engage the live AI to continue the session into the
+   * 5-4-3-2-1 grounding exercise (the end clip already delivered the transition
+   * line, so we tell the model not to repeat it).
+   */
+  private finishDeterministicBreathing() {
+    const wasActive = this.breathingActive;
+    this.breathingActive = false;
+    this.deterministicBreathing = false;
+    this.breathingArmedPattern = null;
+    if (wasActive) this.onBreathingActiveChange?.(false);
+    if (__DEV__)
+      console.log("[RealtimeVoice] Deterministic breathing complete - resuming AI");
+
+    this.continueAfterBreathing();
+  }
+
+  /**
+   * Re-engage the live AI after deterministic breathing. The model retains the
+   * conversation context (greeting → breathe choice → "Are you ready?" → "yes");
+   * we inject a system nudge so it continues into grounding without re-greeting
+   * or repeating the transition line, then request a response.
+   */
+  private continueAfterBreathing() {
+    if (!this.isConnected || !this.ws) return;
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text: "[SYSTEM: breathing complete] The guided 4-7-8 breathing just finished and you already delivered the transition line. Continue directly into the 5-4-3-2-1 grounding exercise using your verbatim cue phrases, then move into cognitive restructuring. Do NOT repeat the transition line, re-greet, or re-introduce breathing.",
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
+  }
+
+  /**
+   * Tear down the breathing visual + deterministic program: stop the controller
+   * (cancels its clock + any in-flight clip), clear breathing state, and tell
+   * the hook to return the orb to ambient. Safe to call anytime. Used on
+   * disconnect, hard cutoff, session complete, and connect reset.
+   */
+  private stopBreathingVisual() {
+    breathingController.stop();
+    const wasActive = this.breathingActive;
+    this.breathingActive = false;
+    this.deterministicBreathing = false;
+    this.breathingArmedPattern = null;
+    this.awaitingReadyConfirmation = false;
+    if (wasActive) this.onBreathingActiveChange?.(false);
   }
 
   /**
@@ -2062,290 +2095,6 @@ class SamsaraRealtimeService {
     }
   }
 
-  // ============================================
-  // GUIDED-BREATHING CUE DETECTION (clock-driven)
-  // ============================================
-  // The breathing orb visual is CLOCK-DRIVEN from prompt.md's structure. We do
-  // NOT parse each spoken number. One reliable spoken cue ACTIVATES the orb,
-  // then startBreathingSequence runs expand -> freeze -> contract on a timer
-  // whose phase durations/order come from prompt.md (BREATHING_PHASE_TOTALS ×
-  // COUNT_INTERVAL_MS) for BREATHING_CYCLES cycles, with an ambient pause
-  // between cycles. A spoken transition line (BREATHING_END_CUES) deactivates
-  // it. prompt.md is the single source of truth for the orb behavior (see the
-  // "Visual Orb Cues" section there); the `(ORB ...)` notes are NOT parsed and
-  // NOT spoken — they only document the mapping.
-
-  // Cues that ARM the orb as "box" breathing (checked first so a box session
-  // isn't misread as 4-7-8). Grounded in prompt.md's box intro line. Arming,
-  // not activation, because the box intro may precede the counting by a beat.
-  private static readonly BREATHING_BOX_CUES =
-    /\b(box breathing|breathe in a square|in a square)\b/i;
-
-  // The descriptive setup line Samsara says right BEFORE the 4-7-8 counting
-  // (e.g. "...breathe in for 4, hold for 7, out for 8." / "we'll do 4-7-8").
-  // Detected loosely (no forced wording) — this ARMS the orb as "4-7-8". It is
-  // NOT the activation: it usually comes before an "Are you ready?" gate, so
-  // the counting (and the clock) starts only on the first counted inhale.
-  private static readonly BREATHING_SETUP_LINE_RE =
-    /\b(?:for\s*(?:4|four)\b[\s\S]{0,40}?\bfor\s*(?:7|seven)\b[\s\S]{0,40}?\bfor\s*(?:8|eight)\b|4[\s-]+7[\s-]+8)\b/i;
-
-  // The first COUNTED inhale — "Breathe in... one" — is the ACTIVATION cue that
-  // starts the clock. Requires "breathe in" followed by "one" (a count word)
-  // with only separators in between, so the setup line's "breathe in for 4"
-  // (no "one") never matches. This lands in the counting response, so it
-  // correctly bridges the "Are you ready?" confirmation gap.
-  private static readonly BREATHING_FIRST_INHALE_RE =
-    /\bbreathe in\b[\s.…,]{1,20}\bone\b/i;
-
-  // "Are you ready?" — the VERBATIM gate Samsara says after naming the 4-7-8
-  // pattern, before counting. Sets awaitingReadyConfirmation so the user's next
-  // yes-like reply contracts the orb to the "ready" (small) state.
-  private static readonly BREATHING_READY_PROMPT_RE = /\bare you ready\b/i;
-
-  // The user's confirmation to "Are you ready?" — a yes-like reply. Matched
-  // against the USER transcript (conversation.item.input_audio_transcription.
-  // completed), only while awaitingReadyConfirmation is true.
-  private static readonly USER_READY_CONFIRMATION_RE =
-    /\b(yes|yeah|yep|sure|okay|ok|ready|please|mh+|mm-hm|uh-huh)\b/i;
-
-  // Cues that END the breathing visual — Samsara moving on to grounding/PMR,
-  // or into cognitive restructuring after box breathing. All grounded in
-  // prompt.md's transition lines.
-  private static readonly BREATHING_END_CUES =
-    /\b(ground you now|things you can see|things you can touch|things you can hear|release some tension|raise your shoulders|make gentle fists|press your legs|body is so much calmer|what's been on your mind|what has been on your mind)\b/i;
-
-  /**
-   * Scan the accumulated model transcript (streamed via deltas) for breathing
-   * cues. Called on every transcript delta. Stages:
-   *
-   *  1. ARM: the 4-7-8 setup line or the box intro sets breathingArmedPattern
-   *     (the pattern to use). Arming is not activation — the setup line usually
-   *     precedes an "Are you ready?" gate that splits it from the counting.
-   *  2. READY GATE (4-7-8): "Are you ready?" sets awaitingReadyConfirmation.
-   *     The user's yes-like reply (handled in the user-transcript handler) puts
-   *     the orb into the small "ready" holding state (handleReadyConfirmation).
-   *  3. ACTIVATE: the first counted "Breathe in... one" starts the clock-driven
-   *     phase sequence (see startBreathingSequence). From the ready state it
-   *     expands straight out of small; otherwise from ambient. Pattern = armed
-   *     pattern, or 4-7-8 if she skipped the setup line.
-   *
-   * While active, watch for the END cue to return the orb to ambient, and (while
-   * ready-holding) for the first inhale to start the clock. The
-   * expand/freeze/contract progression itself is clock-driven — no per-number
-   * parsing here.
-   */
-  private scanForBreathingCues() {
-    // Guided-breathing orb visual disabled for now — do not arm/activate the
-    // clock or emit any phase/active state. The orb stays idle for the whole
-    // session (see SamsaraVoiceInput). Flip this to true to re-enable.
-    if (!this.breathingVisualEnabled) return;
-    const text = this.currentAssistantText;
-    if (!text) return;
-    const lower = text.toLowerCase();
-
-    // While active, watch for the END cue so the orb returns to ambient when
-    // Samsara transitions to grounding/PMR/cognitive.
-    if (this.breathingActive) {
-      if (SamsaraRealtimeService.BREATHING_END_CUES.test(lower)) {
-        this.deactivateBreathing();
-        return;
-      }
-      // Ready-holding: the user confirmed "yes" and the orb is small. When
-      // Samsara starts the first counted inhale, begin the clock (expand).
-      if (
-        this.breathingReadyActive &&
-        SamsaraRealtimeService.BREATHING_FIRST_INHALE_RE.test(lower)
-      ) {
-        if (__DEV__)
-          console.log(
-            "[RealtimeVoice] Ready confirmed - starting inhale clock from ready",
-          );
-        this.breathingReadyActive = false;
-        this.awaitingReadyConfirmation = false;
-        this.startBreathingSequence(true);
-      }
-      return;
-    }
-
-    // ARM: refresh the pattern from whichever intro cue appears. Box first so a
-    // box session arms as "box".
-    if (SamsaraRealtimeService.BREATHING_BOX_CUES.test(lower)) {
-      this.breathingArmedPattern = "box";
-    } else if (SamsaraRealtimeService.BREATHING_SETUP_LINE_RE.test(lower)) {
-      this.breathingArmedPattern = "4-7-8";
-    }
-
-    // "Are you ready?" gate (4-7-8). Arm the pattern if she skipped the setup
-    // line, then mark us as awaiting the user's confirmation.
-    if (SamsaraRealtimeService.BREATHING_READY_PROMPT_RE.test(lower)) {
-      if (!this.breathingArmedPattern) this.breathingArmedPattern = "4-7-8";
-      this.awaitingReadyConfirmation = true;
-      if (__DEV__)
-        console.log("[RealtimeVoice] 'Are you ready?' detected - awaiting confirmation");
-    }
-
-    // ACTIVATE on the first counted inhale if Samsara counts WITHOUT waiting
-    // for a ready confirmation (e.g. box breathing, or she skips the gate).
-    // Pattern = armed pattern, defaulting to 4-7-8 if she skipped the setup
-    // line. When she DID wait and the user confirmed, the ready→inhale
-    // transition is handled in the active branch above instead.
-    if (SamsaraRealtimeService.BREATHING_FIRST_INHALE_RE.test(lower)) {
-      this.activateBreathing(this.breathingArmedPattern ?? "4-7-8");
-    }
-  }
-
-  private activateBreathing(pattern: BreathingPattern) {
-    if (this.breathingActive) return;
-    this.breathingActive = true;
-    this.breathingPattern = pattern;
-    this.breathingArmedPattern = null;
-    this.awaitingReadyConfirmation = false;
-    this.breathingReadyActive = false;
-    if (__DEV__)
-      console.log(
-        `[RealtimeVoice] Breathing visual active (${pattern}) - clock-driven orb`,
-      );
-    this.onBreathingActiveChange?.(true);
-    // Start the clock-driven phase sequence. The first inhale is delayed by
-    // BREATHING_START_DELAY_MS so the orb begins expanding as the user hears
-    // "one" (we just detected "Breathe in... one").
-    this.startBreathingSequence();
-  }
-
-  /**
-   * The user confirmed "yes" to "Are you ready?". Put the orb into the small
-   * "ready" holding state (breathingActive + ready phase) and wait for the
-   * first counted inhale to start the clock. No-op if we're not awaiting.
-   */
-  private handleReadyConfirmation() {
-    if (!this.awaitingReadyConfirmation) return;
-    if (this.breathingActive) return; // already started somehow
-    this.awaitingReadyConfirmation = false;
-    this.breathingReadyActive = true;
-    this.breathingActive = true;
-    this.breathingPattern = this.breathingArmedPattern ?? "4-7-8";
-    this.breathingArmedPattern = null;
-    if (__DEV__)
-      console.log(
-        `[RealtimeVoice] Ready confirmed (${this.breathingPattern}) - orb contracting to ready`,
-      );
-    this.onBreathingActiveChange?.(true);
-    this.onBreathingPhaseChange?.("ready", this.breathingPattern);
-  }
-
-  private deactivateBreathing() {
-    if (!this.breathingActive) return;
-    this.breathingActive = false;
-    this.breathingArmedPattern = null;
-    this.awaitingReadyConfirmation = false;
-    this.breathingReadyActive = false;
-    this.stopBreathingSequence();
-    if (__DEV__)
-      console.log("[RealtimeVoice] Breathing visual inactive - returning to idle orb");
-    this.onBreathingActiveChange?.(false);
-  }
-
-  /**
-   * Build the flat, ordered list of breathing phases the clock should walk for
-   * the current pattern, across all cycles, with a null (ambient) entry between
-   * cycles for the calming phrase. 4-7-8 cycles: inhale, hold, exhale. Box
-   * cycles: inhale, hold (full), exhale, holdEmpty (empty). After the last
-   * cycle there is no trailing null — advanceBreathingPhase emits null and
-   * stops, so the orb idles ambient until the END cue deactivates it.
-   */
-  private breathingPhaseSequence(): (BreathingPhase | null)[] {
-    const pattern = this.breathingPattern;
-    const cycles = BREATHING_CYCLES[pattern];
-    const perCycle: BreathingPhase[] =
-      pattern === "box"
-        ? ["inhale", "hold", "exhale", "holdEmpty"]
-        : ["inhale", "hold", "exhale"];
-    const seq: (BreathingPhase | null)[] = [];
-    for (let i = 0; i < cycles; i++) {
-      seq.push(...perCycle);
-      if (i < cycles - 1) seq.push(null); // inter-cycle ambient pause
-    }
-    return seq;
-  }
-
-  /**
-   * Start the clock-driven breathing phase sequence. Emits an initial null
-   * phase (orb stays ambient during the start delay), then after
-   * BREATHING_START_DELAY_MS begins walking breathingPhaseSequence(), emitting
-   * each phase to the orb for its full duration
-   * (BREATHING_PHASE_TOTALS[pattern][phase] × COUNT_INTERVAL_MS). Self-
-   * rescheduling setTimeout chain stored on breathingCycleTimer; stopped on
-   * deactivate, interrupt, and teardown (see stopBreathingSequence).
-   *
-   * `fromReady`: when true, the orb is currently in the small "ready" state
-   * (user just confirmed "yes"). Skip the initial null emission so the orb
-   * STAYS small during the start delay and begins expanding right as Samsara
-   * says "Breathe in... one" — instead of flashing back to ambient first.
-   */
-  private startBreathingSequence(fromReady = false) {
-    this.stopBreathingSequence();
-    this.breathingCycleStep = 0;
-    if (!fromReady) {
-      // Hold the orb ambient during the start delay so it begins expanding
-      // right as Samsara says "Breathe in... one".
-      this.onBreathingPhaseChange?.(null, this.breathingPattern);
-    }
-    // fromReady: leave the orb in its current "ready" (small) phase; the first
-    // advanceBreathingPhase() after the delay emits "inhale" and expands it.
-    this.breathingCycleTimer = setTimeout(
-      () => this.advanceBreathingPhase(),
-      BREATHING_START_DELAY_MS,
-    );
-  }
-
-  /**
-   * Advance to the next phase in breathingPhaseSequence(). Emits the phase (or
-   * null for the inter-cycle pause) and schedules the next advance after the
-   * phase duration (or BREATHING_INTER_CYCLE_MS for a pause). After the last
-   * phase, emits null and stops — the orb idles ambient until the END cue.
-   */
-  private advanceBreathingPhase() {
-    if (!this.breathingActive) return;
-    const seq = this.breathingPhaseSequence();
-    if (this.breathingCycleStep >= seq.length) {
-      // Sequence complete: ambient until the END cue deactivates us.
-      this.onBreathingPhaseChange?.(null, this.breathingPattern);
-      this.breathingCycleTimer = null;
-      return;
-    }
-    const phase = seq[this.breathingCycleStep];
-    this.breathingCycleStep += 1;
-    if (phase === null) {
-      // Inter-cycle ambient pause (calming phrase).
-      this.onBreathingPhaseChange?.(null, this.breathingPattern);
-      this.breathingCycleTimer = setTimeout(
-        () => this.advanceBreathingPhase(),
-        BREATHING_INTER_CYCLE_MS,
-      );
-    } else {
-      this.onBreathingPhaseChange?.(phase, this.breathingPattern);
-      const total = BREATHING_PHASE_TOTALS[this.breathingPattern][phase];
-      const duration = Math.max(total, 1) * COUNT_INTERVAL_MS;
-      this.breathingCycleTimer = setTimeout(
-        () => this.advanceBreathingPhase(),
-        duration,
-      );
-    }
-  }
-
-  /**
-   * Stop the clock-driven breathing phase sequence. Call on deactivate,
-   * interrupt, and teardown so no stale phase can fire after breathing ends or
-   * the session tears down.
-   */
-  private stopBreathingSequence() {
-    if (this.breathingCycleTimer) {
-      clearTimeout(this.breathingCycleTimer);
-      this.breathingCycleTimer = null;
-    }
-    this.breathingCycleStep = 0;
-  }
-
   /**
    * Send event to OpenAI
    */
@@ -2446,12 +2195,6 @@ class SamsaraRealtimeService {
       this.keepaliveInterval = null;
     }
 
-    // Cancel any pending reconnect so it can't fire after teardown.
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-
     if (this.memoryCheckInterval) {
       clearInterval(this.memoryCheckInterval);
       this.memoryCheckInterval = null;
@@ -2522,6 +2265,8 @@ class SamsaraRealtimeService {
     this.isPlayingAudio = false;
     this.isConnected = false;
     this.sessionReady = false;
+    // Tear down the deterministic breathing program + return the orb to ambient.
+    this.stopBreathingVisual();
     this.lastFileSize = 0;
     this.isUserSpeaking = false;
     this.hasActiveResponse = false;
@@ -2531,21 +2276,6 @@ class SamsaraRealtimeService {
     this.hasExtendedSession = false;
     this.isSessionCompleting = false;
     this.aiIsAlreadyClosing = false;
-
-    // Drop any streaming-playback finalize handle so a stale 30s safety timer
-    // can't fire after teardown.
-    this.clearStreamingFinalize();
-
-    // Reset guided-breathing visual state and hide the orb (if it was on).
-    this.stopBreathingSequence();
-    if (this.breathingActive) {
-      this.breathingActive = false;
-      this.onBreathingActiveChange?.(false);
-    }
-    this.breathingArmedPattern = null;
-    this.awaitingReadyConfirmation = false;
-    this.breathingReadyActive = false;
-    this.breathingPattern = "4-7-8";
 
     this.onStatusChange?.(SessionStatus.IDLE);
     this.onSpeakingChange?.(false);
@@ -2570,6 +2300,9 @@ class SamsaraRealtimeService {
     this.isUserSpeaking = false;
     this.hasActiveResponse = false;
     this.isSessionEnding = false;
+    // Stop the deterministic breathing program + its in-flight clip instantly so
+    // the user never hears breathing cues after pressing X.
+    this.stopBreathingVisual();
 
     // 2. Halt streaming audio playback instantly (clears the native queue +
     //    stops the sound). Don't call stopStreamingPlayback() to avoid an
@@ -2587,7 +2320,6 @@ class SamsaraRealtimeService {
     this.isStreamingPlayback = false;
     this.currentResponseId = null;
     this.streamingChunkCount = 0;
-    this.clearStreamingFinalize();
 
     // 3. Halt buffered (expo-av) playback instantly. Keep the currentSound
     //    reference so cleanup() can still unload it; stopAsync initiates the
@@ -2626,7 +2358,6 @@ class SamsaraRealtimeService {
     }
     this.flushAudioQueue();
     this.currentAssistantText = "";
-    this.stopBreathingSequence();
 
     // 6. Close the socket so the server stops streaming more audio. We do NOT
     //    send response.cancel here: closing the WebSocket terminates the
@@ -2649,15 +2380,6 @@ class SamsaraRealtimeService {
    */
   async disconnect(): Promise<void> {
     if (__DEV__) console.log("[RealtimeVoice] Disconnecting...");
-
-    // Mark this as user/server-initiated so the onclose handler (fired by
-    // immediateCutoff's ws.close() below) does NOT schedule a reconnect.
-    this.intentionalClose = true;
-    // Cancel any pending reconnect from a prior unexpected close.
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
 
     // HARD CUTOFF first: silence + socket down synchronously, before the
     // slower await cleanup() below.

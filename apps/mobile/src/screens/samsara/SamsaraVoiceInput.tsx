@@ -11,10 +11,11 @@
  * - Automatic voice activity detection
  */
 import React, { useEffect, useCallback, useState, useRef } from "react";
-import { StyleSheet, Alert, Modal, Pressable, Text, View } from "react-native";
+import { StyleSheet, Alert, Modal, View } from "react-native";
 import { StatusBar } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import * as Haptics from "expo-haptics";
+import { Audio } from "expo-av";
 import {
   Flex,
   Row,
@@ -23,7 +24,6 @@ import {
   colors,
   XMarkIcon,
   LifebuoyIcon,
-  AudioWaveIcon,
   getResponsiveOrbSize,
   scaleVertical,
 } from "../../primitives";
@@ -33,9 +33,24 @@ import { MentalHealthHotlines } from "../settings/MentalHealthHotlines";
 import { useSamsaraRealtime } from "../../services/samsara/useSamsaraRealtime";
 import { SessionStatus } from "../../services/samsara/types";
 import { useUser } from "../../services/hooks/useUser";
+import { MicrophoneButton, VoiceStatusLine } from "./VoiceStatus";
+import type { VoiceButtonMode, StatusMode } from "./VoiceStatus";
 
 // Maximum time user can spend on helpline screen before session ends (10 seconds)
 const HELPLINE_TIMEOUT_MS = 10000;
+
+// Inhale ambient bed: a very-low-volume looping background sound played only
+// while the orb is expanding (breathingPhase === "inhale"). Stops the moment
+// inhale ends. Bundled as a Metro asset (see assets/audio/).
+const INHALE_AMBIENT_SOUND = require("../../../assets/audio/myson-dr-52.m4a");
+const INHALE_AMBIENT_VOLUME = 0.18;
+// Exhale ambient bed: the SAME treatment on the contraction — a very-low-volume
+// looping background sound played only while the orb is shrinking
+// (breathingPhase === "exhale"). Pauses the instant exhale ends. Because the
+// breathingController STRETCHES the exhale phase beyond marin's spoken count
+// (EXHALE_STRETCH), this bed carries the slow tail after marin says "eight".
+const EXHALE_AMBIENT_SOUND = require("../../../assets/audio/myson-dr-55.m4a");
+const EXHALE_AMBIENT_VOLUME = 0.35;
 
 // ============================================
 // TYPES
@@ -84,6 +99,21 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   const pressStartRef = useRef<number>(0);
   const HOLD_MIN_MS = 250; // Ignore accidental taps
 
+  // First voice interaction: once the user has held the speak button once, the
+  // instructional "Hold to speak, release to send" prompt disappears and the
+  // Waiting/Processing/Speaking state animations take over the status line.
+  const [hasInteracted, setHasInteracted] = useState(false);
+  // True between committing a user turn and Samsara starting to speak — the
+  // "Processing" (thinking) state. Cleared the moment audio playback begins,
+  // or on barge-in (a new hold) / disconnect.
+  const [isProcessing, setIsProcessing] = useState(false);
+
+  // Inhale ambient sound (loaded once on mount so the first inhale has no
+  // load delay; played/paused from the breathing-phase effect below).
+  const ambientSoundRef = useRef<Audio.Sound | null>(null);
+  // Exhale ambient sound — same idea, played only while the orb is shrinking.
+  const exhaleAmbientSoundRef = useRef<Audio.Sound | null>(null);
+
   // Guided-breathing orb: the service activates the orb on Samsara's breathing
   // setup line (4-7-8) or box-breathing intro, then runs a CLOCK-driven
   // expand -> freeze -> contract sequence whose durations come from prompt.md
@@ -100,6 +130,9 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     if (!canSpeak) return;
     pressStartRef.current = Date.now();
     setIsHolding(true);
+    setHasInteracted(true);
+    // Barge-in: a new hold cancels any pending "thinking" state.
+    setIsProcessing(false);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     beginUserTurn();
   }, [canSpeak, beginUserTurn]);
@@ -110,10 +143,30 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     const heldMs = Date.now() - pressStartRef.current;
     if (heldMs >= HOLD_MIN_MS) {
       commitUserTurn();
+      // The user's audio is committed; show "Processing" until Samsara speaks.
+      setIsProcessing(true);
     } else {
       cancelUserTurn();
     }
   }, [canSpeak, commitUserTurn, cancelUserTurn]);
+
+  // Samsara started speaking → we're no longer in the "thinking" gap.
+  useEffect(() => {
+    if (state.isSpeaking) setIsProcessing(false);
+  }, [state.isSpeaking]);
+
+  // Reset processing if the session drops out of ACTIVE (disconnect / error).
+  useEffect(() => {
+    if (state.status !== SessionStatus.ACTIVE) setIsProcessing(false);
+  }, [state.status]);
+
+  // The deterministic breathing program starts the instant the user confirms
+  // "yes" (commitUserTurn → handleReadyConfirmation). Clear the post-commit
+  // "processing" state the moment breathing activates so no processing dots /
+  // ring flash before the "breathing" status line takes over.
+  useEffect(() => {
+    if (state.breathingActive) setIsProcessing(false);
+  }, [state.breathingActive]);
 
   // Set up completion callback
   useEffect(() => {
@@ -159,6 +212,45 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     state.status === SessionStatus.ACTIVE && !state.isSpeaking;
   const isConnecting = state.status === SessionStatus.CONNECTING;
   const isActive = isListening || isConnecting || state.isSpeaking;
+
+  // Resolve the mic button's visual mode. Disabled until the session is live;
+  // purple while holding; pulsing accent ring while Samsara speaks; otherwise
+  // the idle white button (covers the post-commit "thinking" gap too). During
+  // the deterministic breathing program the live AI is muted — force idle so
+  // no "processing" ring shows.
+  const buttonMode: VoiceButtonMode = !canSpeak
+    ? "disabled"
+    : state.breathingActive
+      ? "idle"
+      : isHolding
+        ? "holding"
+        : state.isSpeaking
+          ? "speaking"
+          : isProcessing
+            ? "processing"
+            : "idle";
+
+  // Resolve the status line beneath the button. Before the user's first voice
+  // interaction it shows the instructional prompt; after that it shows the
+  // state animation: Waiting → fuzzy "Listening…", Processing → dots,
+  // Speaking → waveform. Holding (user speaking) reads as "Listening…".
+  // During deterministic breathing the line is intentionally empty (the orb +
+  // scripted audio are the focus) — NOT "Listening…", which is what it would
+  // otherwise default to after the user's first interaction.
+  let statusMode: StatusMode;
+  if (state.breathingActive) {
+    statusMode = "breathing";
+  } else if (isConnecting) {
+    statusMode = "processing";
+  } else if (state.isSpeaking) {
+    statusMode = "speaking";
+  } else if (isHolding) {
+    statusMode = "listening";
+  } else if (isProcessing) {
+    statusMode = "processing";
+  } else {
+    statusMode = hasInteracted ? "listening" : "prompt";
+  }
 
   // Push the user's display name to the service so the opening greeting is
   // personalized. Declared BEFORE the auto-connect effect so it runs first on
@@ -219,6 +311,79 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     onCantSpeak?.();
   }, [disconnect, onCantSpeak]);
 
+  // Load the inhale + exhale ambient beds once on mount (looping, silent
+  // until played). Both are very-low-volume background sounds gated by the
+  // breathing phase (see the play/pause effect below).
+  useEffect(() => {
+    let cancelled = false;
+    const loadBed = async (
+      src: number,
+      label: string,
+    ): Promise<Audio.Sound | null> => {
+      try {
+        const { sound } = await Audio.Sound.createAsync(src, {
+          isLooping: true,
+          volume: 0,
+          shouldPlay: false,
+        });
+        if (cancelled) {
+          await sound.unloadAsync();
+          return null;
+        }
+        return sound;
+      } catch (e) {
+        if (__DEV__) console.warn(`[SamsaraVoice] ${label} ambient load failed:`, e);
+        return null;
+      }
+    };
+    (async () => {
+      ambientSoundRef.current = await loadBed(INHALE_AMBIENT_SOUND, "Inhale");
+      exhaleAmbientSoundRef.current = await loadBed(EXHALE_AMBIENT_SOUND, "Exhale");
+    })();
+    return () => {
+      cancelled = true;
+      const a = ambientSoundRef.current;
+      const e = exhaleAmbientSoundRef.current;
+      if (a) a.unloadAsync().catch(() => {});
+      if (e) e.unloadAsync().catch(() => {});
+      ambientSoundRef.current = null;
+      exhaleAmbientSoundRef.current = null;
+    };
+  }, []);
+
+  // Drive the ambient beds from the breathing phase. Inhale bed plays ONLY
+  // while expanding (inhale); exhale bed plays ONLY while shrinking (exhale).
+  // Each pauses + mutes the instant its phase ends. Very low volume so they
+  // read as background, not foreground.
+  useEffect(() => {
+    const setBed = (
+      sound: Audio.Sound | null,
+      shouldPlay: boolean,
+      volume: number,
+    ) => {
+      if (!sound) return;
+      if (shouldPlay) {
+        sound.setIsLoopingAsync(true).catch(() => {});
+        sound.setVolumeAsync(volume).catch(() => {});
+        sound.playAsync().catch(() => {});
+      } else {
+        sound.setVolumeAsync(0).catch(() => {});
+        sound.pauseAsync().catch(() => {});
+      }
+    };
+    const active = state.breathingActive;
+    setBed(
+      ambientSoundRef.current,
+      active && state.breathingPhase === "inhale",
+      INHALE_AMBIENT_VOLUME,
+    );
+    setBed(
+      exhaleAmbientSoundRef.current,
+      active && state.breathingPhase === "exhale",
+      EXHALE_AMBIENT_VOLUME,
+    );
+  }, [state.breathingActive, state.breathingPhase]);
+
   return (
     <Flex flex={1} bgColor="black">
       <StatusBar
@@ -226,7 +391,7 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
         backgroundColor={colors.product.black}
       />
 
-      {/* Header */}
+      {/* Header — close (X) on the right, help on the left */}
       <SafeAreaView style={styles.header}>
         <Row
           justify="space-between"
@@ -236,18 +401,18 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
           mb="xl"
         >
           <IconButton
-            icon={<XMarkIcon />}
-            variant="ghost"
-            size="medium"
-            onPress={handleClose}
-            accessibilityLabel="Close"
-          />
-          <IconButton
             icon={<LifebuoyIcon color={colors.text.tertiary} />}
             variant="ghost"
             size="medium"
             onPress={handleHelp}
             accessibilityLabel="Help"
+          />
+          <IconButton
+            icon={<XMarkIcon />}
+            variant="ghost"
+            size="medium"
+            onPress={handleClose}
+            accessibilityLabel="Close"
           />
         </Row>
       </SafeAreaView>
@@ -262,49 +427,41 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
         ]}
       >
         <ActiveSamsaraOrb
-          isListening={isActive || isHolding}
+          // During the deterministic breathing program the live AI is muted and
+          // the breathingController drives the orb's scale on a fixed clock.
+          // Turn the "listening" wisp swirl OFF for the whole program so the
+          // orb reads as calm + clock-driven (contracted on "ready", expanding
+          // on inhale, holding, contracting on exhale) instead of still
+          // swirling as if it were listening to the live AI. The session stays
+          // ACTIVE while breathing, so without this gate isActive would keep
+          // the wisps swirling through the breath.
+          isListening={!state.breathingActive && (isActive || isHolding)}
           size={getResponsiveOrbSize()}
           breathingPhase={state.breathingActive ? state.breathingPhase : null}
           breathingCount={state.breathingActive ? state.breathingCount : 0}
           breathingTotal={state.breathingTotal || 4}
+          breathingPhaseDurationMs={state.breathingPhaseDurationMs || 0}
         />
       </View>
 
-      {/* CTAs - hold-to-speak button */}
+      {/* CTAs - hold-to-speak microphone button + state status line */}
       <Flex align="center" px="default" pt="default" pb="sm" gap="md">
-        <Pressable
+        <MicrophoneButton
+          mode={buttonMode}
           disabled={!canSpeak}
           onPressIn={handlePressIn}
           onPressOut={handlePressOut}
-          style={({ pressed }) => [
-            styles.speakButton,
-            isHolding && styles.speakButtonHolding,
-            !canSpeak && styles.speakButtonDisabled,
-            pressed && canSpeak && !isHolding && styles.speakButtonPressed,
-          ]}
-          accessibilityRole="button"
           accessibilityLabel={
             state.isSpeaking
               ? "Hold to interrupt Samsara and speak"
               : "Hold to speak to Samsara, release to send"
           }
-          accessibilityState={{ disabled: !canSpeak }}
-        >
-          <AudioWaveIcon
-            size={32}
-            color={isHolding ? colors.product.black : colors.product.white}
-          />
-        </Pressable>
+        />
 
-        <Text style={styles.speakHint}>
-          {!canSpeak
-            ? "Connecting…"
-            : isHolding
-              ? "Release to send"
-              : state.isSpeaking
-                ? "Hold to interrupt & speak"
-                : "Hold to speak"}
-        </Text>
+        <VoiceStatusLine
+          mode={statusMode}
+          promptText="Hold to speak, release to send"
+        />
 
         <Button
           label="I can't speak now"
@@ -344,33 +501,6 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
-  },
-  speakButton: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    alignItems: "center",
-    justifyContent: "center",
-    borderWidth: 2,
-    borderColor: colors.product.white,
-    backgroundColor: "rgba(246, 243, 240, 0.08)",
-  },
-  speakButtonHolding: {
-    backgroundColor: colors.primary.purple,
-    borderColor: colors.primary.purple,
-    transform: [{ scale: 1.08 }],
-  },
-  speakButtonPressed: {
-    backgroundColor: "rgba(246, 243, 240, 0.16)",
-  },
-  speakButtonDisabled: {
-    opacity: 0.4,
-  },
-  speakHint: {
-    color: colors.text.tertiary,
-    fontSize: 15,
-    fontWeight: "500",
-    letterSpacing: 0.3,
   },
 });
 

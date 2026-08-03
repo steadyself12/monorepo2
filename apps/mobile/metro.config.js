@@ -22,6 +22,13 @@ config.resolver.sourceExts.push("mjs");
 // (e.g. the Samsara session prompt in src/services/samsara/prompt.md, loaded
 // via expo-asset + expo-file-system in samsaraRealtimeService).
 config.resolver.assetExts.push("md");
+// Bundle the inhale ambient .m4a as an asset (expo-av Sound via require()).
+// Defensively pushed — expo's default assetExts usually includes m4a, but a
+// duplicate entry is harmless and guarantees the require() resolves.
+config.resolver.assetExts.push("m4a");
+// Bundle the deterministic breathing .wav clips as assets (expo-av Sound via
+// require() — see breathingController.ts). Same defensive push as m4a above.
+config.resolver.assetExts.push("wav");
 
 // Force critical modules to resolve from consistent locations
 // react-native-worklets is hoisted to monorepo root by pnpm

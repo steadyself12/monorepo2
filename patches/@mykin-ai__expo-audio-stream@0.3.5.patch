@@ -1,0 +1,21 @@
+diff --git a/ios/ExpoPlayAudioStreamModule.swift b/ios/ExpoPlayAudioStreamModule.swift
+index 0a4af17253581a6292ada80073c116fb337ab906..8aa781bc56a1aa77db94ea52ad3acf1f732ed154 100644
+--- a/ios/ExpoPlayAudioStreamModule.swift
++++ b/ios/ExpoPlayAudioStreamModule.swift
+@@ -392,8 +392,15 @@ public class ExpoPlayAudioStreamModule: Module, AudioStreamManagerDelegate, Micr
+         if self.isAudioSessionInitialized { return }
+ 
+         let audioSession = AVAudioSession.sharedInstance()
++        // SteadySelf: route output to the LOUDSPEAKER, not the receiver. The
++        // original `.voiceChat` mode ignores `.defaultToSpeaker` and forces the
++        // receiver (earpiece), making Samsara inaudible at arm's length.
++        // `.videoChat` mode implicitly enables `.defaultToSpeaker` and routes to
++        // the speaker, while still providing system-level echo cancellation
++        // (the app uses push-to-talk, so there's no playback/mic overlap that
++        // would need the earpiece's isolation).
+         try audioSession.setCategory(
+-            .playAndRecord, mode: .voiceChat,
++            .playAndRecord, mode: .videoChat,
+             options: [.defaultToSpeaker, .allowBluetooth, .allowBluetoothA2DP])
+         if let settings = recordingSettings {
+             try audioSession.setPreferredSampleRate(settings.sampleRate)

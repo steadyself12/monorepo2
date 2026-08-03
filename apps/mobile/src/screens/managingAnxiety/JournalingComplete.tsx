@@ -5,7 +5,7 @@
  * Based on Figma design: node 39-1716
  */
 import React, { useRef } from "react";
-import { View, Text, Alert, Share, Platform } from "react-native";
+import { View, Text, ScrollView, Alert, Share, Platform } from "react-native";
 import { captureRef } from "react-native-view-shot";
 import * as FileSystem from "expo-file-system/legacy";
 import Svg, { Path } from "react-native-svg";
@@ -22,6 +22,7 @@ import {
   radius,
   spacing,
   XMarkIcon,
+  ArrowLeftIcon,
   Logo,
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
@@ -37,6 +38,16 @@ export interface JournalingCompleteProps {
   highlight?: string;
   /** User's name for personalization */
   userName?: string;
+  /** The reflection the user just wrote. When provided, the fancy card shows
+   *  their own words (header "Your reflection") instead of the curated
+   *  quote-of-the-day. */
+  reflection?: string;
+  /** ISO date string to stamp on the card. Defaults to today. Used when
+   *  viewing a past reflection from the library so the card shows the date
+   *  the entry was originally written. */
+  date?: string;
+  /** Called when the back button is pressed (e.g. to edit the reflection) */
+  onBack?: () => void;
   /** Called when close button is pressed */
   onClose?: () => void;
   /** Called when "Go to the next exercise" is pressed */
@@ -93,16 +104,51 @@ const ShareIcon: React.FC<{ color?: string }> = ({
 
 
 // ============================================
+// HELPERS
+// ============================================
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+const formatLongDate = (date: Date): string => {
+  return `${MONTHS[date.getMonth()]} ${date.getDate()}, ${date.getFullYear()}`;
+};
+
+// Resolve the date to stamp on the card: a passed-in ISO string (e.g. a past
+// library entry) wins; otherwise fall back to today.
+const resolveDate = (iso?: string): Date => {
+  if (iso) {
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date();
+};
+
+// ============================================
 // JOURNALING COMPLETE SCREEN
 // ============================================
 export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
   quote = "It's easy to miss the quiet good things. Today you noticed them",
   highlight = "you",
   userName = "Kailash Sarma",
+  reflection,
+  date,
+  onBack,
   onClose,
   onNextExercise,
 }) => {
   const viewShotRef = useRef<View>(null);
+
+  // If the user just wrote a reflection, show THEIR words in the fancy card
+  // (header "Your reflection") instead of the curated quote.
+  const reflectionText = reflection?.trim() || "";
+  const showReflection = reflectionText.length > 0;
+  const displayText = showReflection ? reflectionText : quote;
+  const shareTitle = showReflection ? "Your reflection" : "Quote of the day";
+  const shareMessage = showReflection
+    ? `"${reflectionText}"\n\n— ${userName}, Reflection Jar`
+    : `"${quote}"\n\n— Curated by steadyself for ${userName}`;
 
   // Share the quote card as an image
   const handleShare = async () => {
@@ -110,8 +156,8 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
       if (!viewShotRef.current) {
         // Fallback to text share
         await Share.share({
-          message: `"${quote}"\n\n— Curated by steadyself for ${userName}`,
-          title: "Quote of the day",
+          message: shareMessage,
+          title: shareTitle,
         });
         return;
       }
@@ -162,7 +208,7 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
           // Android: Share file URI
           await Share.share({
             url: `file://${uri}`,
-            title: "Quote of the day",
+            title: shareTitle,
           });
         }
         return;
@@ -170,8 +216,8 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
 
       // Fallback to text share
       await Share.share({
-        message: `"${quote}"\n\n— Curated by steadyself for ${userName}`,
-        title: "Quote of the day",
+        message: shareMessage,
+        title: shareTitle,
       });
     } catch (error: any) {
       if (
@@ -183,8 +229,8 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
       // On any error, fall back to text sharing
       try {
         await Share.share({
-          message: `"${quote}"\n\n— Curated by steadyself for ${userName}`,
-          title: "Quote of the day",
+          message: shareMessage,
+          title: shareTitle,
         });
       } catch (shareError: any) {
         if (
@@ -197,8 +243,25 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
     }
   };
 
-  // Parse quote to highlight the specified word in italic
-  const renderQuote = () => {
+  // Render the card body. For a reflection: the user's own words in a serif
+  // style (slightly smaller so longer entries fit). For the curated quote:
+  // the highlighted-word treatment.
+  const renderCardText = () => {
+    if (showReflection) {
+      return (
+        <Text
+          style={{
+            fontFamily: "DMSerifText-Regular",
+            fontSize: 26,
+            lineHeight: 36,
+            color: colors.text.primary,
+          }}
+        >
+          {displayText}
+        </Text>
+      );
+    }
+
     const quoteStyle = {
       fontFamily: "DMSerifDisplay-Regular",
       fontSize: 36,
@@ -243,7 +306,13 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
     <Screen bgColor="black">
       {/* Header */}
       <Row align="center" justify="space-between" px="default" py="xxs">
-        <Box width={48} />
+        <IconButton
+          icon={<ArrowLeftIcon />}
+          variant="ghost"
+          size="medium"
+          onPress={onBack}
+          accessibilityLabel="Go back"
+        />
         <Text
           style={{
             fontFamily: "DMSerifText-Regular",
@@ -252,7 +321,7 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
             color: colors.text.primary,
           }}
         >
-          Quote of the day
+          {showReflection ? "Your reflection" : "Quote of the day"}
         </Text>
         <IconButton
           icon={<XMarkIcon />}
@@ -263,8 +332,16 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
         />
       </Row>
 
-      {/* Quote Card */}
-      <Flex flex={1} px="default" py="lg" justify="center">
+      {/* Reflection / Quote Card — scrollable so long reflections fit */}
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          justifyContent: "center",
+          paddingHorizontal: spacing.default,
+          paddingVertical: spacing.lg,
+        }}
+        showsVerticalScrollIndicator={false}
+      >
         <View
           ref={viewShotRef}
           collapsable={false}
@@ -282,20 +359,37 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
                 style={{ top: -50, left: -100, bottom: undefined, right: undefined, zIndex: 0 }}
               />
 
+              {/* Date stamp */}
+              <Box mb="md" style={{ zIndex: 1 }}>
+                <Text
+                  style={{
+                    fontFamily: "Rubik-Regular",
+                    fontSize: 13,
+                    lineHeight: 18,
+                    color: colors.text.tertiary,
+                    letterSpacing: 0.5,
+                    textTransform: "uppercase",
+                  }}
+                >
+                  {formatLongDate(resolveDate(date))}
+                </Text>
+              </Box>
+
               {/* Opening quote mark */}
               <Box mb="md" style={{ zIndex: 1 }}>
                 <QuoteMark variant="open" />
               </Box>
 
-              {/* Quote text */}
-              <Box style={{ zIndex: 1 }}>{renderQuote()}</Box>
+              {/* Card text — the user's reflection or the curated quote */}
+              <Box style={{ zIndex: 1 }}>{renderCardText()}</Box>
 
               {/* Closing quote mark */}
               <Row justify="flex-end" mt="md" mb="lg" style={{ zIndex: 1 }}>
                 <QuoteMark variant="close" />
               </Row>
 
-              {/* Attribution */}
+              {/* Attribution — "Written by <user>" for reflections,
+                  "Curated by steadyself for <user>" for quotes */}
               <Row style={{ zIndex: 1 }}>
                 <Text
                   style={{
@@ -316,7 +410,7 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
                       color: colors.text.secondary,
                     }}
                   >
-                    Curated by steadyself for
+                    {showReflection ? "Written by" : "Curated by steadyself for"}
                   </Text>
                   <Text
                     style={{
@@ -338,7 +432,7 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
             </Box>
           </View>
         </View>
-      </Flex>
+      </ScrollView>
 
       {/* CTAs */}
       <Flex px="default" py="default" gap="sm">
@@ -349,12 +443,14 @@ export const JournalingComplete: React.FC<JournalingCompleteProps> = ({
           onPress={handleShare}
           fullWidth
         />
-        <Button
-          label="Go to the next exercise"
-          variant="outlined"
-          onPress={onNextExercise}
-          fullWidth
-        />
+        {onNextExercise ? (
+          <Button
+            label="Go to the next exercise"
+            variant="outlined"
+            onPress={onNextExercise}
+            fullWidth
+          />
+        ) : null}
       </Flex>
 
       <HomeIndicator />
