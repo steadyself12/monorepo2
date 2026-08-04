@@ -45,11 +45,32 @@ const CLIPS = {
 
 type ClipName = keyof typeof CLIPS;
 
-// All breathing clips queue under this single ExpoPlayAudioStream turnId. We
-// clear it before each play so only the current phase's clip is queued (the
-// controller already schedules each clip to start well after the previous one
-// ends — clips never overlap).
-const BREATHING_TURN_ID = "breathing-deterministic";
+// Each clip plays under its OWN ExpoPlayAudioStream turnId, derived from this
+// prefix plus a monotonic counter.
+//
+// A turnId is a ONE-SHOT stream: once its audio has played (and especially once
+// it has been cleared), re-enqueueing to that SAME id fails with
+// "Failed to enqueue audio chunk ... SoundPlayerError error 1". Sharing one
+// fixed id across all phases therefore played the "ready" cue and then silently
+// muted every cue after it — the orb kept perfect time to no voice at all.
+// The live AI hits the same constraint and handles it the same way: a fresh
+// turnId per response (see samsaraRealtimeService's currentResponseId).
+const BREATHING_TURN_PREFIX = "breathing-deterministic";
+
+// A single playSound enqueue has a payload ceiling. The ~0.28 MB "ready" clip
+// went through, while the ~1 MB cue clips (inhale/hold/exhale) were rejected
+// outright with "Failed to enqueue audio chunk ... SoundPlayerError error 1" —
+// so the orb kept perfect time to total silence. ExpoPlayAudioStream is a
+// STREAMING player: the live AI feeds it dozens of small deltas per response
+// under one turnId and it queues them seamlessly. So feed the pre-rendered
+// clips the same way rather than as one big blob.
+//
+// 48000 PCM bytes = 0.5s at 48kHz mono 16-bit. It is divisible by 6, which makes
+// the matching base64 slice length (64000 chars) a multiple of 8 — so every
+// slice is BOTH sample-aligned and independently valid base64, and can be sliced
+// straight out of the stored string with no re-encoding.
+const PCM_CHUNK_BYTES = 48000;
+const BASE64_CHUNK_CHARS = (PCM_CHUNK_BYTES / 3) * 4;
 
 /**
  * Fixed 4-7-8 plan. Each phase clip carries the cue + all its counts, spoken
@@ -89,8 +110,15 @@ export const DEFAULT_478_PLAN: BreathingPlan = {
 const EXHALE_STRETCH = 1.6;
 
 interface ClipData {
-  /** Raw 24kHz 16-bit signed little-endian PCM as base64 (WAV header stripped). */
-  pcmBase64: string;
+  /**
+   * PLAYBACK-READY base64 PCM16 for this platform: the raw 24kHz PCM on Android
+   * (AudioTrack takes 24kHz natively), upsampled to 48kHz on iOS (the library
+   * doesn't support 24kHz there). Computed ONCE at preload — never inside a
+   * phase tick, because upsampling a ~10s clip means ~1M string concatenations
+   * and would block the JS thread mid-phase, lagging the cue audio behind the
+   * orb and pushing the next step's timer late.
+   */
+  payloadBase64: string;
   /** Measured clip duration in ms, parsed from the WAV header. */
   durationMs: number;
 }
@@ -125,6 +153,10 @@ class BreathingController {
   // (the warm "Are you ready?" preload vs start()'s preload) so they don't
   // read/parse the same WAVs twice.
   private preloadPromise: Promise<void> | null = null;
+  // Monotonic counter giving every clip play a fresh turnId, and the id of the
+  // clip currently playing (so stop/finish can clear exactly that stream).
+  private turnSeq = 0;
+  private currentTurnId: string | null = null;
 
   /** Build the flat step list for a plan: ready → cycles × (inhale/hold/exhale) → end. */
   private buildSteps(plan: BreathingPlan): Step[] {
@@ -177,7 +209,17 @@ class BreathingController {
           });
           if (gen !== this.generation) return; // a stop ran mid-load — abort
           const parsed = parseWavBase64(base64);
-          if (parsed) this.clips[name] = parsed;
+          if (parsed) {
+            // Do the platform conversion HERE (once, off the clock) so playClip
+            // is just a native call. See ClipData.payloadBase64.
+            this.clips[name] = {
+              payloadBase64:
+                Platform.OS === "android"
+                  ? parsed.pcmBase64
+                  : upsample24kTo48k(parsed.pcmBase64),
+              durationMs: parsed.durationMs,
+            };
+          }
         } catch (e) {
           if (__DEV__)
             console.warn(`[Breathing] clip "${name}" failed to load`, e);
@@ -211,20 +253,35 @@ class BreathingController {
   private async playClip(name: ClipName): Promise<void> {
     const clip = this.clips[name];
     if (!clip) return;
+    // One turnId per clip — each cue is its own utterance, and the chunks below
+    // queue under it in order (see BREATHING_TURN_PREFIX).
+    const turnId = `${BREATHING_TURN_PREFIX}-${name}-${++this.turnSeq}`;
+    const previousTurnId = this.currentTurnId;
+    this.currentTurnId = turnId;
+    const gen = this.generation;
     try {
-      // Android: feed the raw 24kHz PCM16 directly (AudioTrack accepts 24kHz
-      // natively). iOS: upsample to 48kHz to match the iOS sound config (the
-      // library doesn't support 24kHz on iOS), the same path the live AI uses.
-      const payload =
-        Platform.OS === "android" ? clip.pcmBase64 : upsample24kTo48k(clip.pcmBase64);
-      await ExpoPlayAudioStream.clearSoundQueueByTurnId(BREATHING_TURN_ID).catch(
-        () => {},
-      );
-      await ExpoPlayAudioStream.playSound(
-        payload,
-        BREATHING_TURN_ID,
-        "pcm_s16le", // 16-bit signed little-endian PCM
-      );
+      // Retire the previous phase's stream. Clips are scheduled never to
+      // overlap, so this is just belt-and-braces against a long clip running
+      // past its measured duration.
+      if (previousTurnId) {
+        await ExpoPlayAudioStream.clearSoundQueueByTurnId(previousTurnId).catch(
+          () => {},
+        );
+      }
+      // Already platform-converted at preload (see ClipData.payloadBase64), so
+      // there is no CPU work on the clock here — just the native calls.
+      // Enqueue in stream-sized chunks (see PCM_CHUNK_BYTES).
+      const payload = clip.payloadBase64;
+      for (let i = 0; i < payload.length; i += BASE64_CHUNK_CHARS) {
+        // Bail if a stop ran, or the next phase already started its own clip,
+        // while we were mid-enqueue — otherwise we'd keep feeding a dead turn.
+        if (gen !== this.generation || this.currentTurnId !== turnId) return;
+        await ExpoPlayAudioStream.playSound(
+          payload.slice(i, i + BASE64_CHUNK_CHARS),
+          turnId,
+          "pcm_s16le", // 16-bit signed little-endian PCM
+        );
+      }
     } catch (e) {
       if (__DEV__) console.warn(`[Breathing] clip "${name}" failed to play`, e);
     }
@@ -244,8 +301,10 @@ class BreathingController {
         `[Breathing] tick phase=${step.phase ?? "ambient"} ms=${step.ms} clip=${step.clip ?? "—"}`,
       );
     this.callbacks?.onPhase(step.phase, step.ms);
-    if (step.clip) this.playClip(step.clip);
+    // Arm the next step's timer BEFORE kicking off playback, so nothing done on
+    // the way to the speaker can push the clock late.
     this.timer = setTimeout(this.tick, step.ms);
+    if (step.clip) this.playClip(step.clip);
   };
 
   private finish() {
@@ -259,7 +318,12 @@ class BreathingController {
     // clips so the next start re-reads fresh. Clips are just base64 strings —
     // no native resources to unload, but stop the engine's playback.
     this.generation++;
-    ExpoPlayAudioStream.clearSoundQueueByTurnId(BREATHING_TURN_ID).catch(() => {});
+    if (this.currentTurnId) {
+      ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentTurnId).catch(
+        () => {},
+      );
+      this.currentTurnId = null;
+    }
     ExpoPlayAudioStream.stopSound().catch(() => {});
     this.clips = {};
     cb?.onComplete();
@@ -346,7 +410,12 @@ class BreathingController {
     this.steps = [];
     this.stepIndex = 0;
     this.callbacks = null;
-    ExpoPlayAudioStream.clearSoundQueueByTurnId(BREATHING_TURN_ID).catch(() => {});
+    if (this.currentTurnId) {
+      ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentTurnId).catch(
+        () => {},
+      );
+      this.currentTurnId = null;
+    }
     ExpoPlayAudioStream.stopSound().catch(() => {});
     this.clips = {};
   }

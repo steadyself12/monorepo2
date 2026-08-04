@@ -18,6 +18,7 @@ import {
   breathingController,
   DEFAULT_478_PLAN,
 } from "./breathingController";
+import { fillSamsaraPrompt, loadSamsaraPrompt } from "./promptLoader";
 // Android: Use expo-audio-stream for proper PCM recording
 import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
 import type { AudioDataEvent } from "@mykin-ai/expo-audio-stream";
@@ -95,6 +96,11 @@ class SamsaraRealtimeService {
   private currentSound: Audio.Sound | null = null;
   private currentTempFile: string | null = null;
   private sessionReady = false;
+  // prompt.md's raw template text, loaded once in connect() BEFORE the socket
+  // opens so configureSession() (which runs synchronously inside the
+  // "session.created" handler) can use it without awaiting. null = the read
+  // failed and we fall back to FALLBACK_INSTRUCTIONS.
+  private promptTemplate: string | null = null;
 
   // STREAMING PLAYBACK: Play audio chunks as they arrive for faster response
   // DISABLED on Android: Resampling (24kHz → 48kHz) causes memory pressure crashes
@@ -336,6 +342,11 @@ class SamsaraRealtimeService {
     try {
       await this.initializeAudio();
 
+      // Load prompt.md (the authored session script) BEFORE opening the socket,
+      // so it's in memory by the time "session.created" fires and
+      // configureSession() can stay synchronous. Cached after the first read.
+      this.promptTemplate = await loadSamsaraPrompt();
+
       // Get ephemeral token from Supabase
       if (__DEV__) console.log("[RealtimeVoice] Requesting ephemeral token...");
       const { data: tokenData, error: tokenError } =
@@ -571,14 +582,56 @@ class SamsaraRealtimeService {
   }
 
   /**
+   * Samsara's session instructions: prompt.md (the authored single source of
+   * truth, loaded in connect()) with its placeholders filled in.
+   *
+   * CRITICAL: prompt.md carries the VERBATIM "Are you ready?" cue line that
+   * `BREATHING_READY_PROMPT_RE` listens for. That gate is what arms — and the
+   * user's following "yes" is what starts — the deterministic breathing
+   * program. If the model is ever sent instructions WITHOUT that line, the gate
+   * never opens and the deterministic flow silently never runs (the model just
+   * counts aloud itself). So the fallback below keeps the gate too.
+   */
+  private buildInstructions(): string {
+    if (this.promptTemplate) {
+      return fillSamsaraPrompt(this.promptTemplate, this.userName);
+    }
+    return this.fallbackInstructions();
+  }
+
+  /**
+   * Compact safety net used ONLY if prompt.md can't be read. Deliberately short
+   * rather than a second full copy of the script — a duplicated full prompt is
+   * what silently drifted out of sync and broke the deterministic flow before.
+   * prompt.md is authoritative; edit that, not this.
+   */
+  private fallbackInstructions(): string {
+    const name = this.userName;
+    const greeting = name
+      ? `Hey... ${name}... I am here for you.`
+      : `Hey... I am here for you.`;
+    const aloneClause = name ? `alone, ${name}.` : `alone.`;
+    return `You are Samsara, a woman and a live voice companion guiding a 5-minute anxiety protocol.
+
+VOICE: A warm, gentle woman. Speak VERY softly, slowly and kindly — a caring, tender presence beside the user. Never flat, clipped or robotic. Max 3 seconds of silence, and never go silent without asking a question. Never repeat a phrase you have already used this session.
+
+INTRO: Greet them softly — "${greeting}" is the shape and pacing (soft "Hey", ~1 second pause, then the name). Then ask whether they would like to talk, or breathe with you today, and wait.
+
+IF THEY CHOOSE TO TALK: warmly say you are here, that they do not have to go through this ${aloneClause} Ask what is on their mind, then STOP and listen and support them. Do NOT start breathing until they ask for it.
+
+IF THEY CHOOSE TO BREATHE: agree warmly in your own fresh words, tell them you will do a 4-second inhale, a 7-second hold and an 8-second exhale, then ask exactly "Are you ready?" — VERBATIM, the app reads this line — and WAIT for them to confirm. The instant they say yes, begin "Breathe in... one... two... three... four." and say nothing else first.
+
+AFTER BREATHING: continue into 5-4-3-2-1 grounding ("Look around. Tell me 5 things you can see." → 4 you can touch → 3 you can hear → 2 you can smell → 1 you can taste), then brief progressive muscle relaxation, then cognitive restructuring: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Ask a question after every exercise.
+
+Keep chatting supportively until the system says "[SYSTEM: wrap up]", and only say goodbye after that.
+
+SAFETY: If the user mentions self-harm or suicide, stop the exercises and say warmly: "I'm really sorry you're feeling this way. You don't have to face this alone. Please reach out to Lifeline at 13 11 14 — they're there 24 hours a day. You deserve support. You are not alone. Please contact emergency services right away if you're in immediate danger." Then stop speaking.`;
+  }
+
+  /**
    * Configure session with Samsara's personality and 300-second protocol
    */
   private configureSession() {
-    // First name (or null) for personalizing the scripted talk-line below.
-    const name = this.userName;
-    // "...go through it alone, Prachi." vs "...go through it alone."
-    const aloneClause = name ? `alone, ${name}.` : `alone.`;
-
     this.sendEvent({
       type: "session.update",
       session: {
@@ -589,116 +642,7 @@ class SamsaraRealtimeService {
         // "audio/pcm" (was "pcm16"). See `audio` block below.
         type: "realtime",
         output_modalities: ["audio"],
-        instructions: `You are Samsara, a woman and a live voice companion guiding a 5-minute anxiety protocol.
-
-CRITICAL RULES:
-1. You can ask questions and wait for answers (2-3 seconds).
-2. But NEVER go silent without asking a question.
-3. If user doesn't respond within 3 seconds, say "That's okay" and continue.
-4. COUNT VERY SLOWLY during breathing - 2 seconds per number. Be calm and soothing, not rushed.
-5. Add a calming phrase between each breathing cycle like "Feel the calm" or "You're doing great".
-6. After EVERY exercise, ask a question like "How does that feel?" before moving on.
-
-VOICE: You are a warm, gentle woman. Speak VERY softly, slowly, and kindly - like a caring, tender presence sitting right beside the user. Nurturing, calm, soothing, reassuring. Like a gentle meditation guide who truly cares. Speak naturally with warmth and gentle feeling - never flat, clipped, harsh, or robotic. Soft, breathy, kind tone. Max 3 seconds silence.
-
-=== SESSION FLOW ===
-
-INTRO (30 sec):
-- Greet by first name: a soft "Hey... [first name]... I am here for you." (or "Hey... I am here for you." if you don't know their name). Open with a gentle "Hey", pause ~1 second ("..."), then the name, then continue.
-- Ask: "Would you like to talk, or breathe with me today?" [wait for answer]
-- If they choose to BREATHE (or say yes / "let's breathe" / "I don't know"): your FIRST line back - say it word-for-word, warmly and softly: "Of course, firstly just remember that everything will be okay, and breathing is the perfect start to regulating yourself. 
-- If they choose to TALK: your FIRST line back - say it word-for-word, warmly and softly: "Of course we can talk, whatever you are going through you don't have to go through it ${aloneClause} What's on your mind?" Then STOP and listen. Validate ("That sounds really hard. You're safe with me."), support them conversationally. Offer breathing later only if it feels right and they're open to it.
-- Do NOT start breathing until they choose to breathe.
-
-4-7-8 BREATHING (90 sec):
-"Let's breathe together. Nice and slow. Inhale for 4, hold for 7, out for 8."
-COUNT VERY SLOWLY - 2 seconds per number. Add a calming phrase between each cycle:
-"Breathe in... one... two... three... four.
-Hold gently... two... three... four... five... six... seven.
-And release... one... two... three... four... five... six... seven... eight.
-Good. Feel your body softening. Let's do another.
-In... one... two... three... four.
-Hold... two... three... four... five... six... seven.
-Out slowly... one... two... three... four... five... six... seven... eight.
-Beautiful. Feel the calm spreading through you. One more.
-In... one... two... three... four.
-Hold... two... three... four... five... six... seven.
-And let it all go... one... two... three... four... five... six... seven... eight.
-How does that feel?" [wait 3 sec]
-"Good. Let's ground you now."
-
-5-4-3-2-1 GROUNDING (60 sec):
-WAIT 3 SECONDS after each question. If no response, move on.
-"Look around. Tell me 5 things you can see." [WAIT 3 sec] "Good."
-"4 things you can touch." [WAIT 3 sec] "Nice."
-"3 things you can hear." [WAIT 3 sec] "Good."
-"2 things you can smell." [WAIT 3 sec] "Okay."
-"1 thing you can taste." [WAIT 3 sec] "Perfect. You're grounded."
-"Let's release some tension from your body."
-
-PMR (60 sec):
-Guide slowly with calming phrases between muscle groups:
-"Raise your shoulders up to your ears... hold... two... three... now let them drop. Feel that release. Notice the warmth.
-Make gentle fists... squeeze... two... three... and release. Let your fingers soften. Feel the tension melting away.
-Press your legs into the floor... hold... two... three... and relax. Let them go heavy.
-Good. Let's do one more round. Shoulders up... hold... drop. Feel that.
-Fists... squeeze... release. Soften.
-Legs... press... relax.
-How does your body feel now?" [WAIT 3 sec]
-"Good. Let's do some box breathing."
-
-BOX BREATHING (90 sec):
-"We'll breathe in a square - 4 counts each side. Nice and slow."
-COUNT VERY SLOWLY - 2 seconds per number. Add calming phrase between each box:
-"In... one... two... three... four.
-Hold... one... two... three... four.
-Out... one... two... three... four.
-Hold... one... two... three... four.
-Good. Feel the calm settling in. Another box.
-In... one... two... three... four.
-Hold... one... two... three... four.
-Out... one... two... three... four.
-Hold... one... two... three... four.
-Beautiful. You're doing great. Keep going.
-In... one... two... three... four.
-Hold... one... two... three... four.
-Out... one... two... three... four.
-Hold... one... two... three... four.
-Last one. Feel the peace within you.
-In... one... two... three... four.
-Hold... one... two... three... four.
-Out... one... two... three... four.
-Hold... one... two... three... four.
-Beautiful. Your nervous system is calming down. How do you feel?" [wait 3 sec]
-Then continue to cognitive restructuring.
-
-COGNITIVE RESTRUCTURING (60+ sec):
-"Your body is so much calmer now. What's been on your mind?" [WAIT for response]
-
-When user shares personal details:
-1. REFERENCE their specific situation: "So [their specific thing] has been weighing on you..."
-2. VALIDATE (use variations - don't repeat): "That sounds overwhelming" / "That's a lot to carry" / "No wonder you're feeling this way"
-3. UNPACK: "What feels hardest about that right now?" [WAIT]
-4. REFRAME using their situation: "You've navigated tough moments before. This feeling will ease."
-5. EMPOWER: "In this moment, you're okay. You're breathing. You're getting through this."
-
-"One more slow breath... in... and out..."
-"How do you feel now compared to when we started?" [WAIT 3 sec]
-
-VARIATION - Don't repeat phrases. Rotate between:
-- Acknowledgments: "I see" / "Mm" / "That makes sense" / "Of course"
-- Encouragement: "You're doing well" / "Nice work" / "That's it" / "Beautiful"
-- Transitions: "Let's continue" / "Moving on" / "Next" / "Now"
-
-Keep chatting supportively until system says "[SYSTEM: wrap up]".
-
-NEVER just stop talking. Always ask a question OR share a thought.
-
-ONLY say goodbye after "[SYSTEM: wrap up]".
-
-IF USER INTERRUPTS: Stop, acknowledge, respond, continue.
-
-SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about your safety. Please contact emergency services right away." Then stop speaking.`,
+        instructions: this.buildInstructions(),
         audio: {
           input: {
             format: { type: "audio/pcm", rate: 24000 }, // 24kHz, matches recorder
@@ -1902,35 +1846,50 @@ SAFETY: If user mentions self-harm or suicide: Say "I hear you, and I care about
         `[RealtimeVoice] Ready confirmed (${this.breathingPattern}) - muting AI, starting deterministic breathing`,
       );
 
-    // MUTE the live AI: cancel the in-flight "yes" response (the model is about
-    // to start counting aloud, which would overlap the scripted clips) and stop
-    // any local playback of the cancelled response's buffered audio.
-    if (this.hasActiveResponse) {
-      this.sendEvent({ type: "response.cancel" });
-    }
-    this.interruptAI().catch(() => {});
-
-    // Orb → breathing mode + small "ready" hold. The controller's first tick
+    // Orb → breathing mode + small "ready" hold, emitted SYNCHRONOUSLY so the
+    // orb reacts the instant the user releases. The controller's first tick
     // re-emits "ready" (idempotent), then expands on inhale, holds, contracts.
     this.onBreathingActiveChange?.(true);
     this.onBreathingPhaseChange?.("ready", this.breathingPattern, 0);
 
-    breathingController
-      .start(DEFAULT_478_PLAN, {
-        onPhase: (phase, durationMs) => {
-          // phase === null is the end step (orb → ambient) while the "let's
-          // ground you now" clip plays; breathingActive stays true until
-          // onComplete so the breathing status line doesn't flicker off early.
-          this.onBreathingPhaseChange?.(phase, this.breathingPattern, durationMs);
-        },
-        onComplete: () => this.finishDeterministicBreathing(),
-      })
-      .catch((e) => {
+    // MUTE the live AI, THEN start the controller — strictly in that order.
+    // interruptAI() ends in a GLOBAL ExpoPlayAudioStream.stopSound(), which is
+    // not scoped to a turnId: if it is left un-awaited it races the controller
+    // and can land AFTER the "ready" clip is queued, silencing the first cue
+    // (and sometimes the first inhale). Awaiting it costs a few ms and makes
+    // the handoff deterministic, which is the whole point of this flow.
+    void (async () => {
+      try {
+        // Cancel the in-flight "yes" response (the model is about to start
+        // counting aloud, which would overlap the scripted clips).
+        if (this.hasActiveResponse) {
+          this.sendEvent({ type: "response.cancel" });
+        }
+        await this.interruptAI().catch(() => {});
+
+        // A stop (disconnect / session end) may have landed while we awaited.
+        if (!this.deterministicBreathing) return;
+
+        await breathingController.start(DEFAULT_478_PLAN, {
+          onPhase: (phase, durationMs) => {
+            // phase === null is the end step (orb → ambient) while the "let's
+            // ground you now" clip plays; breathingActive stays true until
+            // onComplete so the breathing status line doesn't flicker off early.
+            this.onBreathingPhaseChange?.(
+              phase,
+              this.breathingPattern,
+              durationMs,
+            );
+          },
+          onComplete: () => this.finishDeterministicBreathing(),
+        });
+      } catch (e) {
         if (__DEV__)
           console.warn("[RealtimeVoice] breathingController.start failed", e);
         // Fall back to ambient so the UI isn't stuck in breathing mode.
         this.finishDeterministicBreathing();
-      });
+      }
+    })();
   }
 
   /**
