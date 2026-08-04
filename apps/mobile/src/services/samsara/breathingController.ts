@@ -41,6 +41,10 @@ const CLIPS = {
   hold: require("../../../assets/audio/breathing-hold.wav"),
   exhale: require("../../../assets/audio/breathing-exhale.wav"),
   end: require("../../../assets/audio/breathing-end.wav"),
+  // Affirmations, one per cycle — see AFFIRMATION_CLIPS.
+  affirm1: require("../../../assets/audio/breathing-affirm-1.wav"),
+  affirm2: require("../../../assets/audio/breathing-affirm-2.wav"),
+  affirm3: require("../../../assets/audio/breathing-affirm-3.wav"),
 } as const;
 
 type ClipName = keyof typeof CLIPS;
@@ -109,6 +113,19 @@ export const DEFAULT_478_PLAN: BreathingPlan = {
 // Dial up/down here to make the shrink slower/faster.
 const EXHALE_STRETCH = 1.6;
 
+// EXHALE_STRETCH leaves the orb contracting in SILENCE after marin's last count
+// (~8s at the current pacing). Rather than leave the user breathing into dead
+// air, an affirmation is spoken in that tail — one per cycle, in order. This is
+// what the live AI used to say between cycles before it was muted for this flow
+// (prompt.md's "Good. Feel your body softening. Let's do another." etc).
+// Indexed by cycle, wrapping if the plan ever runs more cycles than there are
+// clips.
+const AFFIRMATION_CLIPS: ClipName[] = ["affirm1", "affirm2", "affirm3"];
+
+// Quiet beat between marin's last exhale count and the affirmation, so it lands
+// as a separate, gentle thought rather than running on from "...eight".
+const AFFIRMATION_GAP_MS = 800;
+
 interface ClipData {
   /**
    * PLAYBACK-READY base64 PCM16 for this platform: the raw 24kHz PCM on Android
@@ -129,6 +146,16 @@ interface Step {
   /** Clip played at the start of the step (null = silence). */
   clip: ClipName | null;
   ms: number;
+  /**
+   * Optional SECOND clip played partway through the step, at `tailAtMs`. Used to
+   * speak an affirmation inside the exhale's stretched silent tail without
+   * touching the orb: the phase and its duration are unchanged, so the orb keeps
+   * contracting smoothly through it (emitting a second phase would restart the
+   * tween and visibly jump).
+   */
+  tailClip?: ClipName | null;
+  /** Offset into the step at which `tailClip` starts. Set at measure time. */
+  tailAtMs?: number;
 }
 
 export interface BreathingControllerCallbacks {
@@ -141,6 +168,9 @@ export interface BreathingControllerCallbacks {
 class BreathingController {
   private clips: Partial<Record<ClipName, ClipData>> = {};
   private timer: ReturnType<typeof setTimeout> | null = null;
+  // Separate timer for a step's mid-step affirmation clip (Step.tailClip).
+  // Cancelled on every teardown path so a stopped program can't speak.
+  private tailTimer: ReturnType<typeof setTimeout> | null = null;
   private steps: Step[] = [];
   private stepIndex = 0;
   private running = false;
@@ -164,7 +194,14 @@ class BreathingController {
     for (let i = 0; i < plan.cycles; i++) {
       steps.push({ phase: "inhale", clip: "inhale", ms: plan.inhaleMs });
       steps.push({ phase: "hold", clip: "hold", ms: plan.holdMs });
-      steps.push({ phase: "exhale", clip: "exhale", ms: plan.exhaleMs });
+      steps.push({
+        phase: "exhale",
+        clip: "exhale",
+        ms: plan.exhaleMs,
+        // Affirmation spoken in this exhale's silent tail (tailAtMs is filled in
+        // by applyMeasuredDurations, which knows the real clip length).
+        tailClip: AFFIRMATION_CLIPS[i % AFFIRMATION_CLIPS.length],
+      });
     }
     // End: emit null (orb → ambient) while the "let's ground you now" clip
     // plays, then onComplete hands control back to the live AI.
@@ -305,11 +342,25 @@ class BreathingController {
     // the way to the speaker can push the clock late.
     this.timer = setTimeout(this.tick, step.ms);
     if (step.clip) this.playClip(step.clip);
+    // Affirmation partway through the step (the exhale's silent tail).
+    if (step.tailClip && step.tailAtMs != null) {
+      const tailClip = step.tailClip;
+      this.tailTimer = setTimeout(() => {
+        this.tailTimer = null;
+        if (!this.running) return;
+        if (__DEV__) console.log(`[Breathing] affirmation ${tailClip}`);
+        this.playClip(tailClip);
+      }, step.tailAtMs);
+    }
   };
 
   private finish() {
     this.running = false;
     this.timer = null;
+    if (this.tailTimer) {
+      clearTimeout(this.tailTimer);
+      this.tailTimer = null;
+    }
     this.steps = [];
     this.stepIndex = 0;
     const cb = this.callbacks;
@@ -339,6 +390,10 @@ class BreathingController {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.tailTimer) {
+      clearTimeout(this.tailTimer);
+      this.tailTimer = null;
     }
     this.steps = [];
     this.stepIndex = 0;
@@ -393,8 +448,23 @@ class BreathingController {
       }
     }
     for (const step of this.steps) {
-      if (step.phase === "exhale") {
-        step.ms = Math.round(step.ms * EXHALE_STRETCH);
+      if (step.phase !== "exhale") continue;
+      // step.ms is still the MEASURED voice length here — that's the offset the
+      // affirmation needs, so capture it before stretching.
+      const voiceMs = step.ms;
+      step.ms = Math.round(voiceMs * EXHALE_STRETCH);
+      if (!step.tailClip) continue;
+      step.tailAtMs = voiceMs + AFFIRMATION_GAP_MS;
+      // The next phase's clip clears this one's stream, so an affirmation that
+      // overran the step would be cut off mid-word. Warn loudly rather than
+      // silently truncate — the fix is a shorter clip or a larger stretch.
+      const affirm = this.clips[step.tailClip];
+      if (__DEV__ && affirm && step.tailAtMs + affirm.durationMs > step.ms) {
+        console.warn(
+          `[Breathing] affirmation "${step.tailClip}" (${Math.round(
+            affirm.durationMs,
+          )}ms at +${step.tailAtMs}ms) overruns the ${step.ms}ms exhale step - it will be cut off`,
+        );
       }
     }
   }
@@ -406,6 +476,10 @@ class BreathingController {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
+    }
+    if (this.tailTimer) {
+      clearTimeout(this.tailTimer);
+      this.tailTimer = null;
     }
     this.steps = [];
     this.stepIndex = 0;

@@ -75,7 +75,37 @@ const CLIPS = [
     text: "Breathe out... one... two... three... four... five... six... seven... eight.",
   },
   { file: "breathing-end.wav", text: "Good. Let's ground you now." },
+  // AFFIRMATIONS — spoken in the exhale's stretched silent tail, one per cycle,
+  // so the user is never left breathing into dead air while the orb contracts.
+  // Wording is taken from prompt.md's own between-cycle calming phrases, which
+  // is what the live AI used to say here before it was muted for this flow.
+  // Prose, not counts: these are NOT re-paced by repace-breathing-audio.mjs.
+  {
+    file: "breathing-affirm-1.wav",
+    text: "Good. Feel your body softening. Let's do another.",
+  },
+  {
+    file: "breathing-affirm-2.wav",
+    text: "Beautiful. Feel the calm spreading through you. One more.",
+  },
+  {
+    file: "breathing-affirm-3.wav",
+    text: "You're doing so well. Feel the calm settling in.",
+  },
 ];
+
+// `--only=inhale,affirm` renders just the clips whose filename contains one of
+// the given substrings. WITHOUT this, a re-run would overwrite every clip —
+// including inhale/hold/exhale, whose exact pacing is applied afterwards by
+// repace-breathing-audio.mjs and would be silently lost. Default: render all.
+const ONLY = (process.argv.find((a) => a.startsWith("--only=")) || "")
+  .replace("--only=", "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const SELECTED = ONLY.length
+  ? CLIPS.filter((c) => ONLY.some((o) => c.file.includes(o)))
+  : CLIPS;
 
 // Frames marin as a text-to-speech repeater so it says the cue text EXACTLY,
 // with no conversational preamble ("Okay, let's..."). gpt-realtime is
@@ -308,7 +338,7 @@ async function main() {
   mkdirSync(OUT_DIR, { recursive: true });
   if (!API_KEY) {
     log("OPENAI_API_KEY not set — writing silent placeholder clips so the app builds.");
-    for (const clip of CLIPS) writeSilentWav(join(OUT_DIR, clip.file), 1.2);
+    for (const clip of SELECTED) writeSilentWav(join(OUT_DIR, clip.file), 1.2);
     log("Done.");
     return;
   }
@@ -317,7 +347,7 @@ async function main() {
   );
   const ws = await connectRealtime();
   log("  session configured");
-  for (const clip of CLIPS) {
+  for (const clip of SELECTED) {
     let result;
     try {
       result = await renderClipRealtime(ws, clip.text);
