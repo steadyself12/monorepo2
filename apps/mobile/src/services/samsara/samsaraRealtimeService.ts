@@ -13,12 +13,17 @@ import {
   TranscriptionEntry,
   type BreathingPhase,
   type BreathingPattern,
+  type SessionPhase,
 } from "./types";
 import {
   breathingController,
   DEFAULT_478_PLAN,
 } from "./breathingController";
-import { fillSamsaraPrompt, loadSamsaraPrompt } from "./promptLoader";
+import {
+  fillSamsaraPrompt,
+  loadSamsaraPrompt,
+  type SamsaraPromptVariant,
+} from "./promptLoader";
 // Android: Use expo-audio-stream for proper PCM recording
 import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
 import type { AudioDataEvent } from "@mykin-ai/expo-audio-stream";
@@ -29,6 +34,8 @@ type SpeakingCallback = (isSpeaking: boolean) => void;
 // Breathing visual bridges the deterministic breathingController's onPhase /
 // onComplete back to the hook's SamsaraVoiceState so the orb animates.
 type BreathingActiveCallback = (active: boolean) => void;
+// Coarse session phase, consumed only by the TEST variant's phase indicator.
+type SessionPhaseCallback = (phase: SessionPhase) => void;
 type BreathingPhaseCallback = (
   phase: BreathingPhase | null,
   pattern: BreathingPattern | null,
@@ -96,6 +103,13 @@ class SamsaraRealtimeService {
   private currentSound: Audio.Sound | null = null;
   private currentTempFile: string | null = null;
   private sessionReady = false;
+  // Which session script to run: "default" = prompt.md (live), "test" =
+  // promptTest.md (breathing-first, reached from the home screen TEST button).
+  // Set via setVariant() BEFORE connect().
+  private variant: SamsaraPromptVariant = "default";
+  // Coarse session phase for the TEST variant's on-screen indicator.
+  private sessionPhase: SessionPhase = "breathe";
+  private onSessionPhaseChange: SessionPhaseCallback | null = null;
   // prompt.md's raw template text, loaded once in connect() BEFORE the socket
   // opens so configureSession() (which runs synchronously inside the
   // "session.created" handler) can use it without awaiting. null = the read
@@ -267,6 +281,7 @@ class SamsaraRealtimeService {
     onSessionComplete?: () => void;
     onBreathingActiveChange?: BreathingActiveCallback;
     onBreathingPhaseChange?: BreathingPhaseCallback;
+    onSessionPhaseChange?: SessionPhaseCallback;
   }) {
     this.onStatusChange = callbacks.onStatusChange || null;
     this.onTranscriptionUpdate = callbacks.onTranscriptionUpdate || null;
@@ -274,6 +289,7 @@ class SamsaraRealtimeService {
     this.onSessionComplete = callbacks.onSessionComplete || null;
     this.onBreathingActiveChange = callbacks.onBreathingActiveChange || null;
     this.onBreathingPhaseChange = callbacks.onBreathingPhaseChange || null;
+    this.onSessionPhaseChange = callbacks.onSessionPhaseChange || null;
   }
 
   /**
@@ -287,6 +303,7 @@ class SamsaraRealtimeService {
     this.onEmergencyDetected = null;
     this.onBreathingActiveChange = null;
     this.onBreathingPhaseChange = null;
+    this.onSessionPhaseChange = null;
   }
 
   /**
@@ -320,6 +337,52 @@ class SamsaraRealtimeService {
   }
 
   /**
+   * Choose which session script to run. "test" loads promptTest.md — the
+   * breathing-first variant whose Phase 1 greets, explains why breathing helps
+   * and asks "Are you ready?" on a mic-less screen, then waits for the USER to
+   * tap into breathing. Call before connect().
+   */
+  setVariant(variant: SamsaraPromptVariant) {
+    this.variant = variant;
+  }
+
+  /** True for the breathing-first TEST session. */
+  isTestVariant(): boolean {
+    return this.variant === "test";
+  }
+
+  getSessionPhase(): SessionPhase {
+    return this.sessionPhase;
+  }
+
+  /** Advance/emit the coarse session phase (idempotent). */
+  private setSessionPhase(phase: SessionPhase) {
+    if (this.sessionPhase === phase) return;
+    this.sessionPhase = phase;
+    if (__DEV__) console.log(`[RealtimeVoice] Session phase -> ${phase}`);
+    this.onSessionPhaseChange?.(phase);
+  }
+
+  /**
+   * Start the deterministic 4-7-8 program because the USER asked for it (the
+   * TEST variant's "Let's regulate together" control), rather than via the
+   * live session's "Are you ready?" -> "yes" gate.
+   *
+   * Opens the same gate handleReadyConfirmation expects and reuses it verbatim,
+   * so muting the AI, the clip playback and the orb handoff all behave exactly
+   * as they do in the live session.
+   */
+  startBreathingNow() {
+    if (!this.isConnected) return;
+    if (this.breathingActive) return;
+    this.breathingArmedPattern = this.breathingArmedPattern ?? "4-7-8";
+    this.awaitingReadyConfirmation = true;
+    if (__DEV__)
+      console.log("[RealtimeVoice] User tapped to begin breathing");
+    this.handleReadyConfirmation();
+  }
+
+  /**
    * Connect and start realtime voice session
    */
   async connect(): Promise<void> {
@@ -338,14 +401,24 @@ class SamsaraRealtimeService {
     this.deterministicBreathing = false;
     this.breathingArmedPattern = null;
     this.awaitingReadyConfirmation = false;
+    // Every session starts in Phase 1. Emitted (not just assigned) so a
+    // re-connect resets the indicator.
+    this.sessionPhase = "breathe";
+    this.onSessionPhaseChange?.("breathe");
 
     try {
       await this.initializeAudio();
 
-      // Load prompt.md (the authored session script) BEFORE opening the socket,
-      // so it's in memory by the time "session.created" fires and
-      // configureSession() can stay synchronous. Cached after the first read.
-      this.promptTemplate = await loadSamsaraPrompt();
+      // Load the session script BEFORE opening the socket, so it's in memory by
+      // the time "session.created" fires and configureSession() can stay
+      // synchronous. Cached per variant after the first read.
+      this.promptTemplate = await loadSamsaraPrompt(this.variant);
+
+      // TEST variant: breathing starts the instant the user taps, with no
+      // "Are you ready?" beforehand to warm the clips — so warm them now.
+      if (this.variant === "test") {
+        breathingController.preloadClips().catch(() => {});
+      }
 
       // Get ephemeral token from Supabase
       if (__DEV__) console.log("[RealtimeVoice] Requesting ephemeral token...");
@@ -596,7 +669,34 @@ class SamsaraRealtimeService {
     if (this.promptTemplate) {
       return fillSamsaraPrompt(this.promptTemplate, this.userName);
     }
-    return this.fallbackInstructions();
+    // Variant-aware fallback: the live fallback offers a talk-or-breathe choice,
+    // which would silently turn a failed TEST load back into a live-style
+    // session. Keep the two apart.
+    return this.variant === "test"
+      ? this.fallbackTestInstructions()
+      : this.fallbackInstructions();
+  }
+
+  /**
+   * Compact safety net for the TEST session if promptTest.md can't be read.
+   * Mirrors Phase 1's shape: greet, name the plan, ask "Are you ready?", wait.
+   */
+  private fallbackTestInstructions(): string {
+    const name = this.userName;
+    const namePart = name ? `${name}... ` : "";
+    return `You are Samsara, a woman and a live voice companion guiding a short anxiety protocol.
+
+VOICE: A warm, gentle woman. Speak VERY softly, slowly and kindly — a caring, tender presence beside the user. Never flat, clipped or robotic. Never repeat a phrase you have already used this session.
+
+PHASE 1 — BREATHE: Your opening line, said softly and then followed by SILENCE: "Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing. Are you ready?" Begin with a soft "Hey", pause ~1 second, then the name, then continue. End on "Are you ready?" and say nothing more. Do NOT offer a choice between talking and breathing. Do NOT ask how they feel or what is wrong. Do NOT count or begin breathing yourself — the user has no microphone on this screen; they tap a button and the app runs the breathing while you stay MUTED. You will be told when it has finished.
+
+PHASE 2 — GROUNDING: Then guide 5-4-3-2-1 ("Look around. Tell me 5 things you can see." → 4 you can touch → 3 you can hear → 2 you can smell → 1 you can taste), waiting ~3 seconds after each, then brief progressive muscle relaxation.
+
+PHASE 3 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on.
+
+Keep chatting supportively until the system says "[SYSTEM: wrap up]", and only say goodbye after that.
+
+SAFETY: If the user mentions self-harm or suicide, stop the exercises and say warmly: "I'm really sorry you're feeling this way. You don't have to face this alone. Please reach out to Lifeline at 13 11 14 — they're there 24 hours a day. You deserve support. You are not alone. Please contact emergency services right away if you're in immediate danger." Then stop speaking.`;
   }
 
   /**
@@ -899,24 +999,22 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    */
   private promptAIGreeting() {
     const name = this.userName; // first name only (see setUserName)
-    // Open with a soft "Hey", pause ~1 second, then the name, then continue.
-    const greetingLine = name
-      ? `Hey... ${name}... I am here for you.`
-      : `Hey... I am here for you.`;
 
-    // Greet by name and offer a choice: talk, or breathe. Do NOT start any
-    // breathing until the user chooses.
+    // NOTE: this kickoff message dictates the VERY FIRST line verbatim, so it
+    // OVERRIDES the session script. It must therefore be variant-aware — a test
+    // session given the live kickoff opens with "Would you like to talk, or
+    // breathe with me today?" no matter what promptTest.md says.
+    const text =
+      this.variant === "test"
+        ? this.testGreetingKickoff(name)
+        : this.liveGreetingKickoff(name);
+
     this.sendEvent({
       type: "conversation.item.create",
       item: {
         type: "message",
         role: "system",
-        content: [
-          {
-            type: "input_text",
-            text: `The user just opened the app. Greet them softly and offer a choice, then STOP and wait for them to respond.\n\nFor the VERY FIRST line, say something very close to exactly this, in your own soft, calm voice:\n\n"${greetingLine} Would you like to talk, or breathe with me today?"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently into "I am here for you. Would you like to talk, or breathe with me today?" The "..." marks a ~1 second pause. Keep it to those two sentences. Do not start breathing until they choose to breathe.`,
-          },
-        ],
+        content: [{ type: "input_text", text }],
       },
     });
 
@@ -926,6 +1024,27 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       // sets output_modalities ["audio"] + voice, so a bare response.create
       // uses those session defaults.
     });
+  }
+
+  /** Live session's opening: greet, then offer the talk-or-breathe choice. */
+  private liveGreetingKickoff(name: string | null): string {
+    // Open with a soft "Hey", pause ~1 second, then the name, then continue.
+    const greetingLine = name
+      ? `Hey... ${name}... I am here for you.`
+      : `Hey... I am here for you.`;
+    return `The user just opened the app. Greet them softly and offer a choice, then STOP and wait for them to respond.\n\nFor the VERY FIRST line, say something very close to exactly this, in your own soft, calm voice:\n\n"${greetingLine} Would you like to talk, or breathe with me today?"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently into "I am here for you. Would you like to talk, or breathe with me today?" The "..." marks a ~1 second pause. Keep it to those two sentences. Do not start breathing until they choose to breathe.`;
+  }
+
+  /**
+   * TEST session's opening (Phase 1 — Breathe): greet, lay out the plan
+   * (breathing → grounding → reframing), ask "Are you ready?", then go SILENT.
+   * There is NO talk-or-breathe choice, and no microphone on this screen — the
+   * user taps "Let's regulate together" and the app runs the breathing itself.
+   */
+  private testGreetingKickoff(name: string | null): string {
+    const namePart = name ? `${name}... ` : "";
+    const line = `Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing. Are you ready?`;
+    return `The user just opened the app. Say ONLY the opening line below, then STOP and stay completely silent.\n\nSay this, in your own soft, calm voice, very close to exactly as written:\n\n"${line}"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently through the rest. Each "..." marks a ~1 second pause.\n\nCRITICAL: end on "Are you ready?" and then SAY NOTHING MORE. Do NOT offer a choice between talking and breathing. Do NOT ask what is wrong or how they feel. Do NOT ask any other question. Do NOT start counting or begin the breathing yourself. Do NOT re-ask or fill the silence — the user cannot reply by voice on this screen; they tap a button, and the app performs the breathing. Just wait.`;
   }
 
   // ============================================
@@ -1904,6 +2023,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     this.deterministicBreathing = false;
     this.breathingArmedPattern = null;
     if (wasActive) this.onBreathingActiveChange?.(false);
+    this.setSessionPhase("grounding");
     if (__DEV__)
       console.log("[RealtimeVoice] Deterministic breathing complete - resuming AI");
 
@@ -2011,6 +2131,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         console.log("[RealtimeVoice] Reached cognitive restructuring phase");
       this.hasReachedCognitivePhase = true;
       this.cognitivePhaseStartTime = Date.now();
+      this.setSessionPhase("reframe");
     }
   }
 

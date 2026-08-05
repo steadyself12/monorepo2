@@ -13,6 +13,7 @@ import {
   BREATHING_PHASE_TOTALS,
 } from "./types";
 import { samsaraRealtimeService } from "./samsaraRealtimeService";
+import type { SamsaraPromptVariant } from "./promptLoader";
 
 export interface UseSamsaraRealtimeReturn {
   state: SamsaraVoiceState;
@@ -24,6 +25,10 @@ export interface UseSamsaraRealtimeReturn {
   setOnComplete: (callback: () => void) => void;
   setOnEmergencyDetected: (callback: () => void) => void;
   setUserName: (name: string | null) => void;
+  /** Choose the session script ("test" = breathing-first). Before connect. */
+  setVariant: (variant: SamsaraPromptVariant) => void;
+  /** TEST variant: user tapped "Let's regulate together" to begin breathing. */
+  startBreathing: () => void;
   getRemainingTime: () => number;
   // Push-to-talk: hold the speak button to capture audio, release to send.
   beginUserTurn: () => void;
@@ -48,6 +53,7 @@ export const useSamsaraRealtime = (
     breathingCount: 0,
     breathingTotal: 0,
     breathingPhaseDurationMs: 0,
+    sessionPhase: "breathe",
   });
 
   const isConnectedRef = useRef(false);
@@ -93,6 +99,11 @@ export const useSamsaraRealtime = (
                 breathingPhaseDurationMs: 0,
               };
         });
+      },
+      onSessionPhaseChange: (sessionPhase) => {
+        setState((prev) =>
+          prev.sessionPhase === sessionPhase ? prev : { ...prev, sessionPhase },
+        );
       },
       onBreathingPhaseChange: (
         breathingPhase,
@@ -288,6 +299,14 @@ export const useSamsaraRealtime = (
     samsaraRealtimeService.setUserName(name);
   }, []);
 
+  const setVariant = useCallback((variant: SamsaraPromptVariant) => {
+    samsaraRealtimeService.setVariant(variant);
+  }, []);
+
+  const startBreathing = useCallback(() => {
+    samsaraRealtimeService.startBreathingNow();
+  }, []);
+
   const getRemainingTime = useCallback(() => {
     return samsaraRealtimeService.getRemainingTime();
   }, []);
@@ -316,6 +335,8 @@ export const useSamsaraRealtime = (
     setOnComplete,
     setOnEmergencyDetected,
     setUserName,
+    setVariant,
+    startBreathing,
     getRemainingTime,
     beginUserTurn,
     commitUserTurn,

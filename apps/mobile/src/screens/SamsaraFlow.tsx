@@ -119,6 +119,12 @@ export interface SamsaraFlowProps {
   initialScreen?: FlowScreen;
   /** User's name for personalization */
   userName?: string;
+  /**
+   * "test" runs the breathing-first TEST Samsara (promptTest.md) instead of the
+   * live session, and shows the phase indicator. Reached from the home screen's
+   * TEST button. Omit for the real flow.
+   */
+  variant?: "default" | "test";
 }
 
 // ============================================
@@ -131,6 +137,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
   onEmergency,
   initialScreen = "voice-input",
   userName = "You",
+  variant = "default",
 }) => {
   const [currentScreen, setCurrentScreen] = useState<FlowScreen>(initialScreen);
   const [feelingBefore, setFeelingBefore] = useState<number>(0);
@@ -234,6 +241,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             }
           >
             <SamsaraVoiceInput
+              variant={variant}
               onClose={handleClose}
               onHelp={handleHelp}
               onCantSpeak={() => {
@@ -383,6 +391,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             }
           >
             <SamsaraVoiceInput
+              variant={variant}
               onClose={handleClose}
               onHelp={handleHelp}
               onCantSpeak={() => navigateTo("text-input")}

@@ -29,6 +29,7 @@ import {
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
 import { Button } from "../../components/Button";
+import { AuroraWaveBackground } from "../../components/AuroraWaveBackground";
 import { MentalHealthHotlines } from "../settings/MentalHealthHotlines";
 import { useSamsaraRealtime } from "../../services/samsara/useSamsaraRealtime";
 import { SessionStatus } from "../../services/samsara/types";
@@ -60,6 +61,13 @@ export interface SamsaraVoiceInputProps {
   onHelp?: () => void;
   onCantSpeak?: () => void;
   onComplete?: () => void;
+  /**
+   * "test" runs the breathing-first TEST session (promptTest.md): Phase 1 greets,
+   * explains why breathing helps and asks "Are you ready?" on a screen with NO
+   * microphone, then waits for the user to tap into breathing. Also shows the
+   * subtle phase indicator. Omit for the live session.
+   */
+  variant?: "default" | "test";
 }
 
 // ============================================
@@ -70,6 +78,7 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   onHelp,
   onCantSpeak,
   onComplete,
+  variant = "default",
 }) => {
   const {
     state,
@@ -79,6 +88,8 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     setOnComplete,
     setOnEmergencyDetected,
     setUserName,
+    setVariant,
+    startBreathing,
     beginUserTurn,
     commitUserTurn,
     cancelUserTurn,
@@ -89,6 +100,9 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // today?"). useUser caches the profile in memory, so this is usually
   // available synchronously on first render.
   const { profile } = useUser();
+
+  // TEST variant: set once the user taps into breathing, which reveals the mic.
+  const [hasBegunBreathing, setHasBegunBreathing] = useState(false);
 
   // Helpline modal state
   const [showHelpline, setShowHelpline] = useState(false);
@@ -213,6 +227,16 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   const isConnecting = state.status === SessionStatus.CONNECTING;
   const isActive = isListening || isConnecting || state.isSpeaking;
 
+  // TEST variant extras: the phase indicator + the tap-to-breathe control.
+  const isTest = variant === "test";
+  // The TEST variant's FIRST screen (Samsara greets, says why breathing helps,
+  // asks "Are you ready?") has NO microphone — the user cannot reply by voice,
+  // they tap "Let's regulate together". Once they have, the mic behaves normally
+  // for grounding and reframe. Keyed off the phase too, so if breathing bails out
+  // and the session advances anyway, the mic always comes back.
+  const isTestIntro =
+    isTest && !hasBegunBreathing && state.sessionPhase === "breathe";
+
   // Resolve the mic button's visual mode. Disabled until the session is live;
   // purple while holding; pulsing accent ring while Samsara speaks; otherwise
   // the idle white button (covers the post-commit "thinking" gap too). During
@@ -260,6 +284,13 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     setUserName(profile?.display_name ?? null);
   }, [profile, setUserName]);
 
+  // Choose the session script. MUST run before the auto-connect effect below
+  // (connect() reads the variant to pick which prompt to load), which it does:
+  // effects fire in declaration order.
+  useEffect(() => {
+    setVariant(variant);
+  }, [variant, setVariant]);
+
   // Auto-connect when screen mounts
   useEffect(() => {
     if (isAvailable) {
@@ -306,6 +337,14 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   }, []);
 
   // Handle "I can't speak now"
+  // TEST variant: the user tapped through the intro screen into breathing.
+  // Hands straight to the deterministic controller (same path the live "yes"
+  // takes), so the AI is muted and the scripted clips drive the orb.
+  const handleRegulate = useCallback(() => {
+    setHasBegunBreathing(true);
+    startBreathing();
+  }, [startBreathing]);
+
   const handleCantSpeak = useCallback(() => {
     disconnect();
     onCantSpeak?.();
@@ -391,6 +430,11 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
         backgroundColor={colors.product.black}
       />
 
+      {/* TEST variant only: the living purple/yellow/pink/green aurora behind
+          the whole screen. Full intensity on the first screen, then it recedes
+          to a quiet wash once breathing starts so the orb owns the stage. */}
+      {isTest && <AuroraWaveBackground active={isTestIntro} />}
+
       {/* Header — close (X) on the right, help on the left */}
       <SafeAreaView style={styles.header}>
         <Row
@@ -446,22 +490,57 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
 
       {/* CTAs - hold-to-speak microphone button + state status line */}
       <Flex align="center" px="default" pt="default" pb="sm" gap="md">
-        <MicrophoneButton
-          mode={buttonMode}
-          disabled={!canSpeak}
-          onPressIn={handlePressIn}
-          onPressOut={handlePressOut}
-          accessibilityLabel={
-            state.isSpeaking
-              ? "Hold to interrupt Samsara and speak"
-              : "Hold to speak to Samsara, release to send"
-          }
-        />
+        {!isTestIntro && (
+          <MicrophoneButton
+            mode={buttonMode}
+            disabled={!canSpeak}
+            onPressIn={handlePressIn}
+            onPressOut={handlePressOut}
+            accessibilityLabel={
+              state.isSpeaking
+                ? "Hold to interrupt Samsara and speak"
+                : "Hold to speak to Samsara, release to send"
+            }
+          />
+        )}
 
-        <VoiceStatusLine
-          mode={statusMode}
-          promptText="Hold to speak, release to send"
-        />
+        {/* The status line is part of the mic affordance ("Hold to speak..."),
+            so it goes with it — otherwise the intro screen would tell the user
+            to hold a button that isn't there. */}
+        {!isTestIntro && (
+          <VoiceStatusLine
+            mode={statusMode}
+            promptText="Hold to speak, release to send"
+          />
+        )}
+
+        {/* TEST intro: no mic here, so the status line stands alone and shows
+            the SAME little waveform the live session shows under the mic while
+            Samsara speaks — that's the whole job here, signalling she's talking
+            without offering a control the user can't use yet. Empty otherwise. */}
+        {isTestIntro && (
+          <VoiceStatusLine
+            mode={state.isSpeaking ? "speaking" : "idle"}
+            promptText=""
+            // Larger than the live session's: there it sits under the mic
+            // button, here it stands alone and carries the signal by itself.
+            scale={1.6}
+          />
+        )}
+
+        {/* TEST variant: the ONLY way into breathing. Samsara asks "Are you
+            ready?" and then goes silent — she never starts breathing herself,
+            and the user has no mic here to answer her by voice. This tap is the
+            answer. Disappears once breathing has begun. */}
+        {isTestIntro && (
+          <Button
+            label="Let's regulate together"
+            variant="filled"
+            onPress={handleRegulate}
+            disabled={!isActive}
+            fullWidth
+          />
+        )}
 
         <Button
           label="I can't speak now"

@@ -79,3 +79,7 @@ export type { ScreenTransitionProps } from "./ScreenTransition";
 
 // Meditation Background
 export { MeditationBackground } from "./MeditationBackground";
+
+// Aurora Wave Background (animated gradient — TEST Samsara)
+export { AuroraWaveBackground } from "./AuroraWaveBackground";
+export type { AuroraWaveBackgroundProps } from "./AuroraWaveBackground";

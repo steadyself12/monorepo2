@@ -65,6 +65,31 @@ export interface SamsaraMessage {
   timestamp: number;
 }
 
+/**
+ * Coarse session phase, surfaced ONLY by the TEST Samsara variant so the screen
+ * can show a subtle "Phase 1 · Breathe" label. Advanced at transitions the app
+ * can actually observe:
+ *   breathe   -> grounding   the deterministic breathing program completes
+ *   grounding -> reframe     the cognitive-restructuring opener is detected
+ *
+ * "breathe" spans BOTH the intro screen (Samsara greets, explains why breathing
+ * helps, asks "Are you ready?" while the user sees a Begin button and no mic)
+ * AND the deterministic 4-7-8 program that Begin kicks off.
+ *
+ * PMR/box breathing are not separately labelled — they fall under "grounding".
+ */
+export type SessionPhase = "breathe" | "grounding" | "reframe";
+
+/** Display metadata for the TEST variant's phase indicator. */
+export const SESSION_PHASE_LABELS: Record<
+  SessionPhase,
+  { index: number; label: string }
+> = {
+  breathe: { index: 1, label: "Breathe" },
+  grounding: { index: 2, label: "Grounding" },
+  reframe: { index: 3, label: "Reframe" },
+};
+
 export interface SamsaraVoiceState {
   status: SessionStatus;
   isListening: boolean;
@@ -92,6 +117,11 @@ export interface SamsaraVoiceState {
    * 0 = unset (orb falls back to count-derived duration).
    */
   breathingPhaseDurationMs: number;
+  /**
+   * Current coarse session phase. Only meaningful in the TEST variant (the
+   * live session leaves it at "breathe" and never displays it).
+   */
+  sessionPhase: SessionPhase;
 }
 
 export interface SamsaraTextState {

@@ -213,17 +213,31 @@ export type StatusMode =
   | "listening"
   | "processing"
   | "speaking"
-  | "breathing";
+  | "breathing"
+  // Nothing to say: renders the same fixed-height spacer as "breathing". Used
+  // by the TEST intro, where the line is the ONLY status element on screen (no
+  // mic beneath it) and so must show the speaking waveform or nothing at all —
+  // never "Listening…", which would invite a reply the user can't give there.
+  | "idle";
 
 export interface VoiceStatusLineProps {
   mode: StatusMode;
   /** Instructional "conversation prompt" shown until the first voice interaction. */
   promptText: string;
+  /**
+   * Size multiplier for the speaking waveform (and the reserved spacer height,
+   * so the layout doesn't jump between speaking and silent). Default 1 — the
+   * live session's size, tuned to sit under the mic button. The TEST intro
+   * passes a larger value because there the waveform stands alone with no mic
+   * above it and has to carry the whole "she's talking" signal.
+   */
+  scale?: number;
 }
 
 export const VoiceStatusLine: React.FC<VoiceStatusLineProps> = ({
   mode,
   promptText,
+  scale = 1,
 }) => {
   switch (mode) {
     case "prompt":
@@ -237,14 +251,16 @@ export const VoiceStatusLine: React.FC<VoiceStatusLineProps> = ({
     case "processing":
       return <ProcessingDots />;
     case "speaking":
-      return <SpeakingWaveform />;
+      return <SpeakingWaveform scale={scale} />;
     case "breathing":
+    case "idle":
       // During the deterministic breathing program the orb + scripted audio are
       // the focus; the status line is intentionally empty (a fixed-height
       // spacer so the layout doesn't jump) — no "Listening…", no "Processing",
       // nothing that implies the live AI is active. The mic button stays
-      // enabled so the user can hold-to-speak to interrupt.
-      return <View style={{ height: 24 }} />;
+      // enabled so the user can hold-to-speak to interrupt. Scaled with the
+      // waveform so the line reserves the same height in both states.
+      return <View style={{ height: ROW_HEIGHT * scale }} />;
     default:
       return null;
   }
@@ -305,50 +321,71 @@ const PulseDot: React.FC<{ delay: number }> = ({ delay }) => {
 
 // --- Speaking: equalizer waveform bars --------------------------------------
 const BAR_COUNT = 5;
-const SpeakingWaveform: React.FC = () => {
+// Base geometry at scale 1 (the live session's size). Everything below is
+// multiplied by `scale`, so one number resizes the whole waveform coherently
+// rather than the bars growing out of their row or their gaps.
+const BAR_MIN_HEIGHT = 8;
+const BAR_MAX_HEIGHT = 22;
+const BAR_WIDTH = 3;
+const BAR_GAP = 4;
+
+const SpeakingWaveform: React.FC<{ scale?: number }> = ({ scale = 1 }) => {
   return (
-    <View style={[statusStyles.row, { gap: 4 }]}>
+    <View
+      style={[statusStyles.row, { gap: BAR_GAP * scale, height: ROW_HEIGHT * scale }]}
+    >
       {Array.from({ length: BAR_COUNT }).map((_, i) => (
-        <WaveBar key={i} delay={i * 140} />
+        <WaveBar key={i} delay={i * 140} scale={scale} />
       ))}
     </View>
   );
 };
 
-const WaveBar: React.FC<{ delay: number }> = ({ delay }) => {
+const WaveBar: React.FC<{ delay: number; scale: number }> = ({
+  delay,
+  scale,
+}) => {
   // Each bar independently grows and shrinks; staggered delays give the
   // equalizer read. Heights kept small so the line stays compact.
-  const height = useSharedValue(8);
+  const height = useSharedValue(BAR_MIN_HEIGHT * scale);
   useEffect(() => {
     height.value = withRepeat(
       withSequence(
         withDelay(
           delay,
-          withTiming(22, { duration: 420, easing: EASE }),
+          withTiming(BAR_MAX_HEIGHT * scale, { duration: 420, easing: EASE }),
         ),
-        withTiming(8, { duration: 420, easing: EASE }),
+        withTiming(BAR_MIN_HEIGHT * scale, { duration: 420, easing: EASE }),
       ),
       -1,
       false,
     );
     return () => cancelAnimation(height);
-  }, [delay, height]);
+  }, [delay, scale, height]);
   const style = useAnimatedStyle(() => ({
     height: height.value,
   }));
   return (
     <Animated.View
-      style={[statusStyles.bar, style]}
+      style={[
+        statusStyles.bar,
+        { width: BAR_WIDTH * scale, borderRadius: (BAR_WIDTH * scale) / 2 },
+        style,
+      ]}
     />
   );
 };
+
+// Reserved height for every status-line state, so the layout never jumps as the
+// line switches between them. Scaled along with the waveform.
+const ROW_HEIGHT = 24;
 
 const statusStyles = StyleSheet.create({
   row: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
-    height: 24, // reserve space so the layout doesn't jump between states
+    height: ROW_HEIGHT,
   },
   prompt: {
     color: colors.text.tertiary,
@@ -372,8 +409,7 @@ const statusStyles = StyleSheet.create({
     backgroundColor: colors.text.tertiary,
   },
   bar: {
-    width: 3,
-    borderRadius: 1.5,
+    // width + borderRadius are set inline from BAR_WIDTH * scale.
     backgroundColor: colors.accent.purple,
   },
 });

@@ -41,6 +41,12 @@ export interface HomeScreenProps {
   onDailyTopic?: () => void;
   /** Called when Samsara orb is pressed */
   onSamsara?: () => void;
+  /**
+   * Called when the TEST pill is pressed — opens the breathing-first TEST
+   * Samsara. The pill only renders when this is provided, so shipping builds can
+   * simply omit it.
+   */
+  onTestSamsara?: () => void;
   /** Day progress (e.g., "Day 5 of 33") */
   dayProgress?: string;
   /** Today's topic title */
@@ -59,6 +65,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onHelp,
   onDailyTopic,
   onSamsara,
+  onTestSamsara,
   dayProgress = "Day 5 of 33",
   topicTitle = "Insert today's topic",
   topicSubtitle = "A four-step cycle",
@@ -83,6 +90,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     onSamsara?.();
   };
 
+  // Not tracked: this is a dev/QA entry point, not a product surface, so it
+  // deliberately stays out of the analytics event union.
+  const handleTestPress = () => {
+    onTestSamsara?.();
+  };
+
   const handleDailyTopicPress = () => {
     track("mobile_managing_anxiety_screen_opened");
     onDailyTopic?.();
@@ -100,13 +113,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           accessibilityLabel="Settings"
           style={{ transform: [{ rotate: "90deg" }] }}
         />
-        <IconButton
-          icon={<LifebuoyIcon color={colors.text.tertiary} />}
-          variant="ghost"
-          size="medium"
-          onPress={handleHelpPress}
-          accessibilityLabel="Help"
-        />
+        <Flex row align="center" gap="xs">
+          {/* Dev/QA entry point to the breathing-first TEST Samsara. Renders
+              only when onTestSamsara is wired, so it can be dropped by simply
+              not passing the prop. */}
+          {onTestSamsara && (
+            <TouchableOpacity
+              onPress={handleTestPress}
+              activeOpacity={0.7}
+              style={styles.testPill}
+              accessibilityRole="button"
+              accessibilityLabel="Open test Samsara"
+            >
+              <Text style={styles.testPillText}>TEST</Text>
+            </TouchableOpacity>
+          )}
+          <IconButton
+            icon={<LifebuoyIcon color={colors.text.tertiary} />}
+            variant="ghost"
+            size="medium"
+            onPress={handleHelpPress}
+            accessibilityLabel="Help"
+          />
+        </Flex>
       </Flex>
 
       <Flex flex={1} px="default" pt="lg" justify="flex-start" gap="sm">
@@ -273,6 +302,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 // STYLES
 // ============================================
 const styles = StyleSheet.create({
+  // Small outlined pill in the header — visually quiet so it doesn't compete
+  // with the orb, but obvious enough to find while testing.
+  testPill: {
+    borderWidth: 1,
+    borderColor: colors.text.tertiary,
+    borderRadius: 12,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+  },
+  testPillText: {
+    color: colors.text.tertiary,
+    fontSize: 10,
+    letterSpacing: 1.2,
+    fontWeight: "600",
+  },
   tapHintContainer: {
     flexDirection: "row",
     alignItems: "center",
