@@ -82,7 +82,7 @@ export const JournalingStart: React.FC<JournalingStartProps> = ({
             </Typography>
             <Box height={24} />
             <Typography variant="body-default" color="secondary">
-              Remember, there's no right answer
+              Remember, there's no right answer.
             </Typography>
           </Flex>
 
@@ -101,15 +101,9 @@ export const JournalingStart: React.FC<JournalingStartProps> = ({
         />
         <Button
           label="View my jar"
-          variant="filled"
+          variant="outlined"
           onPress={onViewJar}
           fullWidth
-          // Solid amber fill (NOT a LinearGradient) — expo-linear-gradient's
-          // native module isn't linked in this build, so rendering
-          // <LinearGradient> would crash the screen. A solid amber background
-          // matches the page's theme (the card tint, the HourglassIcon, and the
-          // amber GradientEllipse are all amber) and needs no native module.
-          style={{ backgroundColor: colors.secondary.amber }}
         />
       </Flex>
 

@@ -80,7 +80,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     currentActivity,
     getCompletedForDay,
   } = useActivities();
-  const { createEntry, updateEntry, getEntryByProgramDay } = useJournal();
+  const { createEntry, updateEntry } = useJournal();
 
   // Track which exercises are completed today
   const [completedExercises, setCompletedExercises] = useState<Set<string>>(
@@ -437,28 +437,14 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
           <JournalingStart
             onBack={handleBack}
             onViewJar={() => setCurrentScreen("reflectionJar")}
-            onBegin={async () => {
-              // Check for existing journal entry for this day
-              try {
-                const existingEntry = await getEntryByProgramDay(currentDay);
-                if (existingEntry) {
-                  // Load existing entry for editing
-                  setJournalingText(existingEntry.text || "");
-                  setJournalEntryId(existingEntry.id);
-                  setIsEditingJournal(true);
-                } else {
-                  // Start fresh
-                  setJournalingText("");
-                  setJournalEntryId(null);
-                  setIsEditingJournal(false);
-                }
-              } catch (error) {
-                if (__DEV__)
-                  console.error("Failed to check existing entry:", error);
-                setJournalingText("");
-                setJournalEntryId(null);
-                setIsEditingJournal(false);
-              }
+            onBegin={() => {
+              // Always open on a blank page. Writing used to be pre-filled with
+              // whatever was already saved for the day, which meant re-doing the
+              // exercise started as an edit of the old answer instead of a fresh
+              // reflection. Each session now becomes its own entry in the jar.
+              setJournalingText("");
+              setJournalEntryId(null);
+              setIsEditingJournal(false);
               handleExerciseStart("journaling");
               setCurrentScreen("journalingInput");
             }}

@@ -15,9 +15,10 @@
     "build": "turbo build",
     "dev": "turbo run dev --parallel",
     "lint": "eslint .",
-    "android": "SENTRY_DISABLE_AUTO_UPLOAD=true expo run:android",
-    "ios": "SENTRY_DISABLE_AUTO_UPLOAD=true expo run:ios",
-    "postinstall": "node scripts/fix-expo-symlinks.js"
+    "android": "node apps/mobile/scripts/build-prompts.mjs && SENTRY_DISABLE_AUTO_UPLOAD=true expo run:android",
+    "ios": "node apps/mobile/scripts/build-prompts.mjs && SENTRY_DISABLE_AUTO_UPLOAD=true expo run:ios",
+    "postinstall": "node scripts/fix-expo-symlinks.js",
+    "prompts:build": "node apps/mobile/scripts/build-prompts.mjs"
   },
   "devDependencies": {
     "eslint": "^8.0.0",

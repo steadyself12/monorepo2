@@ -27,6 +27,7 @@ import {
   // Settings
   LockClosedIcon as LockClosedOutline,
   LifebuoyIcon as LifebuoyOutline,
+  PhoneIcon as PhoneOutline,
   QuestionMarkCircleIcon as QuestionMarkCircleOutline,
   ChatBubbleLeftIcon as ChatBubbleLeftOutline,
   EnvelopeOpenIcon as EnvelopeOpenOutline,
@@ -78,6 +79,7 @@ import {
   MusicalNoteIcon as MusicalNoteSolid,
   LockClosedIcon as LockClosedSolid,
   LifebuoyIcon as LifebuoySolid,
+  PhoneIcon as PhoneSolid,
   QuestionMarkCircleIcon as QuestionMarkCircleSolid,
   ChatBubbleLeftIcon as ChatBubbleLeftSolid,
   EnvelopeOpenIcon as EnvelopeOpenSolid,
@@ -415,6 +417,8 @@ export {
   // Settings
   LockClosedOutline as LockClosedIcon,
   LifebuoyOutline as LifebuoyIcon,
+  // Telephone handset — the crisis-hotline / help entry point.
+  PhoneOutline as PhoneIcon,
   QuestionMarkCircleOutline as QuestionMarkCircleIcon,
   ChatBubbleLeftOutline as ChatBubbleLeftIcon,
   EnvelopeOpenOutline as EnvelopeOpenIcon,
@@ -468,6 +472,7 @@ export {
   MusicalNoteSolid as MusicalNoteIconSolid,
   LockClosedSolid as LockClosedIconSolid,
   LifebuoySolid as LifebuoyIconSolid,
+  PhoneSolid as PhoneIconSolid,
   QuestionMarkCircleSolid as QuestionMarkCircleIconSolid,
   ChatBubbleLeftSolid as ChatBubbleLeftIconSolid,
   EnvelopeOpenSolid as EnvelopeOpenIconSolid,

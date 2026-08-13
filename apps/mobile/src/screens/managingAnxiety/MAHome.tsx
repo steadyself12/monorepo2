@@ -227,14 +227,14 @@ export const MAHome: React.FC<MAHomeProps> = ({
     },
     {
       type: "reframe",
-      title: "Affirmations",
+      title: "Affirmation\nexercise",
       icon: (
         <Box mb="xs" ml="xs">
-          <HeartIcon size={52} color={colors.secondary.amber} />
+          <HeartIcon size={52} color={colors.secondary.green} />
         </Box>
       ),
-      backgroundColor: colors.tints.beige08,
-      gradientColor: colors.secondary.amber,
+      backgroundColor: colors.tints.green08,
+      gradientColor: colors.secondary.green,
     },
   ];
 

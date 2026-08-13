@@ -18,10 +18,6 @@ config.resolver.nodeModulesPaths = [
 // Add .mjs to source extensions so Metro can resolve @google/genai/web
 config.resolver.sourceExts.push("mjs");
 
-// Bundle .md files as assets so they can be required and read at runtime
-// (e.g. the Samsara session prompt in src/services/samsara/prompt.md, loaded
-// via expo-asset + expo-file-system in samsaraRealtimeService).
-config.resolver.assetExts.push("md");
 // Bundle the inhale ambient .m4a as an asset (expo-av Sound via require()).
 // Defensively pushed — expo's default assetExts usually includes m4a, but a
 // duplicate entry is harmless and guarantees the require() resolves.

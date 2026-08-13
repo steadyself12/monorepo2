@@ -66,29 +66,58 @@ export interface SamsaraMessage {
 }
 
 /**
- * Coarse session phase, surfaced ONLY by the TEST Samsara variant so the screen
- * can show a subtle "Phase 1 · Breathe" label. Advanced at transitions the app
- * can actually observe:
+ * Coarse session phase, surfaced ONLY by the TEST Samsara variant. It drives
+ * the "Phase 1 · Breathe" label AND whether the microphone is offered, so the
+ * distinctions here are the ones the UI actually acts on. Advanced at
+ * transitions the app can observe:
  *   breathe   -> grounding   the deterministic breathing program completes
- *   grounding -> reframe     the cognitive-restructuring opener is detected
+ *   grounding -> body        Samsara says the PMR hand-off cue
+ *   body      -> reframe     the cognitive-restructuring opener is detected
  *
- * "breathe" spans BOTH the intro screen (Samsara greets, explains why breathing
- * helps, asks "Are you ready?" while the user sees a Begin button and no mic)
- * AND the deterministic 4-7-8 program that Begin kicks off.
+ * "breathe" spans BOTH the intro screen (Samsara greets, asks "Are you ready?"
+ * while the user sees a Begin button) AND the deterministic 4-7-8 program that
+ * Begin kicks off. No mic in either: there is nothing to answer.
  *
- * PMR/box breathing are not separately labelled — they fall under "grounding".
+ * "grounding" is 5-4-3-2 — every step is a question to the user, so the mic is
+ * offered. "body" is PMR, which the user follows rather than answers, so it is
+ * not.
  */
-export type SessionPhase = "breathe" | "grounding" | "reframe";
+export type SessionPhase = "breathe" | "grounding" | "body" | "reframe";
 
-/** Display metadata for the TEST variant's phase indicator. */
+/**
+ * Display metadata for the TEST variant's phase indicator. Body is its own
+ * numbered phase (it used to share Grounding's "2"), so the session reads as
+ * four steps: Breathe → Grounding → Body → Reframe. These numbers are what the
+ * user SEES, so promptTest.md's headings use the same ones.
+ */
 export const SESSION_PHASE_LABELS: Record<
   SessionPhase,
   { index: number; label: string }
 > = {
   breathe: { index: 1, label: "Breathe" },
   grounding: { index: 2, label: "Grounding" },
-  reframe: { index: 3, label: "Reframe" },
+  body: { index: 3, label: "Body" },
+  reframe: { index: 4, label: "Reframe" },
 };
+
+/**
+ * Phases in which the TEST variant offers the microphone.
+ *
+ * Only "breathe" is excluded: its intro is answered by TAPPING "Let's regulate
+ * together", and during the deterministic 4-7-8 program the live AI is muted and
+ * a held mic would stream over the cue clips.
+ *
+ * "body" (PMR) is included even though the user mostly just follows along —
+ * because it ENDS on a question ("How does your body feel now?"). With the mic
+ * hidden there, Samsara asked, waited, and the user had no way to answer: the
+ * session froze on Phase 3 with no way forward. A mic that goes unused for a
+ * minute is a far smaller problem than a dead end.
+ */
+export const SESSION_PHASES_WITH_MIC: readonly SessionPhase[] = [
+  "grounding",
+  "body",
+  "reframe",
+];
 
 export interface SamsaraVoiceState {
   status: SessionStatus;

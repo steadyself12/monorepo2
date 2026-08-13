@@ -32,7 +32,7 @@
  *   # Optional overrides:
  *   BREATHING_VOICE=marin                 # Realtime voice (default: marin — same as live chat)
  *   BREATHING_REALTIME_MODEL=gpt-realtime-2.1   # Realtime model (default: same as live chat)
- *   BREATHING_GAIN=1.5                    # Loudness boost (1.0 = disable; tanh soft-sat)
+ *   BREATHING_GAIN=1.0                    # Loudness (default 1.0 = raw model; >1 tanh-saturates)
  *
  * If OPENAI_API_KEY is unset, the script writes SILENT placeholder .wav files
  * instead, so the app still bundles and builds before the real audio is
@@ -125,12 +125,16 @@ const REALTIME_MODEL = process.env.BREATHING_REALTIME_MODEL || "gpt-realtime-2.1
 const API_KEY = process.env.OPENAI_API_KEY;
 // Realtime `pcm16` output is 24kHz 16-bit signed little-endian mono.
 const SAMPLE_RATE = 24000;
-// Loudness boost applied to the captured PCM before writing the WAV. Playback
-// volume in breathingController is already maxed at 1.0, so the only lever for
-// "a little louder" is the rendered file itself. Gain > 1 with tanh soft
-// saturation raises RMS / perceived loudness without harsh digital clipping on
-// the peaks. Override with BREATHING_GAIN (e.g. 1.0 to disable).
-const GAIN = Number(process.env.BREATHING_GAIN || 1.5);
+// Loudness applied to the captured PCM before writing the WAV. DEFAULT 1.0 =
+// untouched, which is deliberate: 1.0 is the live model's own voice, so the
+// clips match the grounding/reframing the live AI speaks. This used to default
+// to 1.5, which made the breathing phase both louder AND tanh-saturated
+// (harder-edged) than the rest of the session — the clips jumped out.
+//
+// Loudness is now a separate, idempotent step: level-breathing-audio.mjs scales
+// every clip to one target speech RMS. Prefer that over raising this; a gain
+// here saturates, which cannot be undone later.
+const GAIN = Number(process.env.BREATHING_GAIN || 1.0);
 
 /** Apply gain + tanh soft saturation to int16 PCM (louder without hard clipping). */
 function amplifyPcm(pcm) {

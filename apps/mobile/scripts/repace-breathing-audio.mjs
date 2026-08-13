@@ -23,8 +23,11 @@
  * expected cue + N counts and the script aborts on a mismatch rather than
  * writing a mangled clip.
  *
- * Only silence is ever added or trimmed — a token's own audio is copied whole
- * (through its decay), so words are never clipped.
+ * A token's own audio is copied whole (through its decay), so words are never
+ * clipped — the only edits are the silence between tokens and each count's
+ * LEVEL (see FIRST_COUNT_LEVEL / COUNT_LEVEL): marin lands "one" as loud as the
+ * cue word, which reads as a jolt right after "Hold...", so the counts are
+ * ducked under the cue with the first one softest.
  *
  * breathingController measures each clip's real duration at load time, so the
  * orb follows the new pacing automatically with no code change.
@@ -33,8 +36,9 @@
  *   node apps/mobile/scripts/repace-breathing-audio.mjs --dry     # report only
  *   node apps/mobile/scripts/repace-breathing-audio.mjs           # rewrite WAVs
  *
- *   COUNT_INTERVAL_S=1.5   # seconds between consecutive count onsets
- *   CUE_PAUSE_S=1.0        # pause between the cue phrase and the first count
+ *   COUNT_INTERVAL_S=1.5    # seconds between consecutive count onsets
+ *   FIRST_COUNT_LEVEL=0.55  # loudness of "one" relative to the cue word
+ *   COUNT_LEVEL=0.75        # loudness of the remaining counts (1.0 = untouched)
  *
  * The originals are committed to git, so `git checkout -- apps/mobile/assets/audio`
  * restores them.
@@ -51,14 +55,21 @@ const DRY = process.argv.includes("--dry");
 // Seconds between consecutive count onsets — the SAME value for every phase, so
 // the hold has exactly the inhale's and exhale's rhythm.
 const COUNT_INTERVAL_S = Number(process.env.COUNT_INTERVAL_S || 1.5);
-// Gap between the end of the cue phrase ("Breathe in...") and the first count.
-// prompt.md: "PAUSE gently for about 1 second before you begin the count".
-const CUE_PAUSE_S = Number(process.env.CUE_PAUSE_S || 1.0);
-// Silence appended after the final count so the last word's decay isn't cut off
-// the instant the phase's clock advances.
-const END_TAIL_S = 0.35;
 // Audio kept after a token's detected end, so its natural decay survives.
 const TOKEN_TAIL_S = 0.12;
+
+// Count LOUDNESS, as a fraction of the cue word's RMS ("Hold", "Breathe in").
+// marin speaks every count at full cue volume, so "Hold... ONE" lands as a jolt
+// instead of a gentle marker — the first count is the worst because it arrives
+// after a full second of quiet. So the counts are ducked under the cue, "one"
+// the softest, easing back up to COUNT_LEVEL from "two" onwards.
+//
+// These are RELATIVE TARGETS, not multipliers, and gain is clamped to <= 1
+// (soften only, never boost). That makes the script idempotent: a second run
+// measures the already-ducked count, computes a gain of 1, and changes nothing.
+// A plain multiplier would compound and fade the counts away on every re-run.
+const FIRST_COUNT_LEVEL = Number(process.env.FIRST_COUNT_LEVEL || 0.55);
+const COUNT_LEVEL = Number(process.env.COUNT_LEVEL || 0.75);
 
 // Envelope analysis knobs.
 const WIN_S = 0.02; // 20ms RMS window
@@ -177,6 +188,27 @@ function fmt(n, d = 2) {
   return n.toFixed(d);
 }
 
+/** RMS of a sample slice (0 if empty). */
+function rms(slice) {
+  if (!slice.length) return 0;
+  let acc = 0;
+  for (let i = 0; i < slice.length; i++) acc += slice[i] * slice[i];
+  return Math.sqrt(acc / slice.length);
+}
+
+/**
+ * Scale a token to `gain`, returning a new Int16Array. Uniform scaling of the
+ * whole token (its near-silent edges included) so there is no click at the
+ * seams, and each token is surrounded by ~1s of silence anyway.
+ */
+function scaled(slice, gain) {
+  const out = new Int16Array(slice.length);
+  for (let i = 0; i < slice.length; i++) {
+    out[i] = Math.max(-32768, Math.min(32767, Math.round(slice[i] * gain)));
+  }
+  return out;
+}
+
 let failed = false;
 
 for (const { file, counts } of CLIPS) {
@@ -216,6 +248,23 @@ for (const { file, counts } of CLIPS) {
     return samples.subarray(t.start, end);
   });
 
+  // Duck each count under the cue word (see FIRST_COUNT_LEVEL / COUNT_LEVEL).
+  const cueRms = rms(slices[0]);
+  const levels = [];
+  for (let j = 1; j < slices.length; j++) {
+    const target = cueRms * (j === 1 ? FIRST_COUNT_LEVEL : COUNT_LEVEL);
+    const own = rms(slices[j]);
+    // Soften only: a count already quieter than its target is left alone, which
+    // is what makes a re-run a no-op.
+    const gain = own > 0 ? Math.min(1, target / own) : 1;
+    levels.push(own > 0 ? (own * gain) / (cueRms || 1) : 0);
+    if (gain < 1) slices[j] = scaled(slices[j], gain);
+  }
+  console.log(
+    `  levels: cue 1.00, counts [${levels.map((v) => fmt(v)).join(", ")}] ` +
+      `(target ${fmt(FIRST_COUNT_LEVEL)} then ${fmt(COUNT_LEVEL)}, relative to the cue)`,
+  );
+
   const intervalN = Math.round(COUNT_INTERVAL_S * sampleRate);
   const longest = Math.max(...slices.slice(1, -1).map((s) => s.length), 0);
   if (longest > intervalN) {
@@ -227,23 +276,49 @@ for (const { file, counts } of CLIPS) {
     continue;
   }
 
-  // Onset of token j (j>=1) = cue length + CUE_PAUSE + (j-1) * interval.
+  // ONE CONTINUOUS GRID.
+  //
+  // Every spoken event — the cue AND every count — lands on a multiple of
+  // COUNT_INTERVAL, and the clip is exactly long enough that the NEXT clip's cue
+  // lands on the next beat too. That last part is the point: previously each clip
+  // kept a perfect 1.5s pulse internally but ended a fixed 0.35s after its last
+  // count, so the following cue arrived EARLY — "Hold..." crashed in 1.09s after
+  // "four", and "Breathe out..." 0.91s after "seven", against a 1.5s pulse. The
+  // hold therefore felt like a separate thing interrupting the inhale rather than
+  // the same breath continuing. Ending each clip on the beat makes
+  // inhale -> hold -> exhale read as one unbroken flow.
+  //
+  // The cue gets as many whole beats as it needs (one, for every current cue), so
+  // the first count is on the grid regardless of how long the cue word is. This
+  // also fixes a second inconsistency: "Hold..." is much shorter than
+  // "Breathe in...", so a fixed post-cue pause put hold's counts 0.86s earlier in
+  // its clip than the inhale's.
   const cueLen = slices[0].length;
-  const pauseN = Math.round(CUE_PAUSE_S * sampleRate);
-  const onsetOf = (j) => cueLen + pauseN + (j - 1) * intervalN;
-  const total =
-    onsetOf(slices.length - 1) +
-    slices[slices.length - 1].length +
-    Math.round(END_TAIL_S * sampleRate);
+  const cueBeats = Math.max(1, Math.ceil(cueLen / intervalN));
+  const onsetOf = (j) => (cueBeats + j - 1) * intervalN;
+  const lastIdx = slices.length - 1;
+  // One further beat after the final count, which is where the next clip starts.
+  const total = onsetOf(lastIdx) + intervalN;
+
+  // The final count (plus its decay) has to fit inside that closing beat.
+  if (slices[lastIdx].length > intervalN) {
+    console.log(
+      `  ABORT: the final count is ${fmt(slices[lastIdx].length / sampleRate)}s, ` +
+        `longer than the ${fmt(COUNT_INTERVAL_S)}s beat — raise COUNT_INTERVAL_S.`,
+    );
+    failed = true;
+    continue;
+  }
 
   const out = new Int16Array(total); // zero-filled = silence
   out.set(slices[0], 0);
   for (let j = 1; j < slices.length; j++) out.set(slices[j], onsetOf(j));
 
   console.log(
-    `  after:  ${fmt(total / sampleRate)}s, per-count exactly ${fmt(COUNT_INTERVAL_S)}s ` +
-      `[cue ${fmt(cueLen / sampleRate)}s + ${fmt(CUE_PAUSE_S)}s pause, ` +
-      `then ${counts} counts, +${fmt(END_TAIL_S)}s tail]`,
+    `  after:  ${fmt(total / sampleRate)}s = ${counts + cueBeats + 1} beats of ` +
+      `${fmt(COUNT_INTERVAL_S)}s  [cue on beat 0 (${fmt(cueLen / sampleRate)}s long), ` +
+      `counts on beats ${cueBeats}..${cueBeats + counts - 1}, next clip's cue on beat ` +
+      `${cueBeats + counts}]`,
   );
 
   if (DRY) {

@@ -12,7 +12,13 @@ import { colors } from "../primitives";
 // ============================================
 // TYPES
 // ============================================
-export type GradientColor = "purple" | "amber" | "blue" | "beige" | "orange";
+export type GradientColor =
+  | "purple"
+  | "amber"
+  | "blue"
+  | "beige"
+  | "orange"
+  | "green";
 
 export interface GradientEllipseProps {
   /** Color theme for the gradient */
@@ -36,6 +42,7 @@ const colorMap: Record<GradientColor, string> = {
   blue: colors.primary.blue,
   beige: "#F2E4BB",
   orange: colors.gradientA.orange.start,
+  green: colors.secondary.green,
 };
 
 // ============================================

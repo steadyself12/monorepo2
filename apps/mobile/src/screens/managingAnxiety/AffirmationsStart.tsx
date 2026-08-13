@@ -4,7 +4,8 @@
  * Introduction screen for the affirmations practice: the user holds the mic
  * to speak each "I am …" affirmation aloud, releasing to move on. Replaces
  * the former 5-4-3-2-1 grounding intro. Black background with a glowing
- * purple glassmorphic card.
+ * green glassmorphic card — green is the affirmations colour, matching the
+ * exercise's card on MAHome.
  */
 import React from "react";
 import { GradientEllipse } from "../../components/GradientEllipse";
@@ -23,10 +24,10 @@ import {
 import { IconButton } from "../../components/IconButton";
 import { Button } from "../../components/Button";
 
-// Glassmorphic purple card surface: translucent purple fill + a faint purple
+// Glassmorphic green card surface: translucent green fill + a faint green
 // hairline edge so it reads as frosted glass over the black background.
-const GLASS_BG = "rgba(120, 100, 240, 0.10)";
-const GLASS_BORDER = "rgba(163, 141, 242, 0.28)";
+const GLASS_BG = "rgba(61, 199, 84, 0.10)";
+const GLASS_BORDER = "rgba(61, 199, 84, 0.28)";
 
 // ============================================
 // TYPES
@@ -58,7 +59,7 @@ export const AffirmationsStart: React.FC<AffirmationsStartProps> = ({
         />
       </Row>
 
-      {/* Content Card - glowing purple glassmorphic panel */}
+      {/* Content Card - glowing green glassmorphic panel */}
       <Flex flex={1} px="default" py="xl">
         <Box
           borderRadius={radius.card}
@@ -74,12 +75,12 @@ export const AffirmationsStart: React.FC<AffirmationsStartProps> = ({
         >
           {/* Icon */}
           <Box mb="default">
-            <HeartIcon size={60} color={colors.secondary.amber} />
+            <HeartIcon size={60} color={colors.secondary.green} />
           </Box>
 
           {/* Title */}
           <Box mb="sm">
-            <Typography variant="h2">Affirmations</Typography>
+            <Typography variant="h2">Affirmation exercise</Typography>
           </Box>
 
           {/* Description */}
@@ -87,10 +88,10 @@ export const AffirmationsStart: React.FC<AffirmationsStartProps> = ({
             Hold the mic and speak each one aloud. Release to move on.
           </Typography>
 
-          {/* Glowing purple gradient filling the card */}
-          <GradientEllipse color="purple" size={620} style={{ bottom: -160, right: -180 }} />
+          {/* Glowing green gradient filling the card */}
+          <GradientEllipse color="green" size={620} style={{ bottom: -160, right: -180 }} />
           <GradientEllipse
-            color="purple"
+            color="green"
             size={360}
             style={{ bottom: -40, right: -40, opacity: 0.7 }}
           />

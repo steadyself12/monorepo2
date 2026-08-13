@@ -120,9 +120,10 @@ export interface SamsaraFlowProps {
   /** User's name for personalization */
   userName?: string;
   /**
-   * "test" runs the breathing-first TEST Samsara (promptTest.md) instead of the
-   * live session, and shows the phase indicator. Reached from the home screen's
-   * TEST button. Omit for the real flow.
+   * Which session script to run. "test" is the breathing-first Samsara
+   * (promptTest.md) with the phase indicator — this is now the REAL session and
+   * so is the default. "default" is the older conversation-first script
+   * (prompt.md), kept reachable for comparison rather than deleted.
    */
   variant?: "default" | "test";
 }
@@ -137,7 +138,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
   onEmergency,
   initialScreen = "voice-input",
   userName = "You",
-  variant = "default",
+  variant = "test",
 }) => {
   const [currentScreen, setCurrentScreen] = useState<FlowScreen>(initialScreen);
   const [feelingBefore, setFeelingBefore] = useState<number>(0);

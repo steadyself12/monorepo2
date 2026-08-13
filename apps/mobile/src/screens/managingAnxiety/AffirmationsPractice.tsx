@@ -3,7 +3,7 @@
  *
  * Steps the user through 5 "I am …" affirmations over a calm purple gradient
  * background. For each one:
- *   1. The affirmation is shown with the completing word in a fancy amber
+ *   1. The affirmation is shown with the completing word in a fancy green
  *      italic (the "I am" prefix stays in the regular serif).
  *   2. The user holds the mic — the exact same hold-to-speak button Samsara
  *      uses (white → purple while held) — to record themselves reading it.
@@ -22,7 +22,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "react-native";
 import { Audio, AVPlaybackStatus } from "expo-av";
 import * as Haptics from "expo-haptics";
-import { PurpleGradientBackground } from "../../components/PurpleGradientBackground";
+import { GreenAuroraBackground } from "../../components/GreenAuroraBackground";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import {
   Screen,
@@ -44,7 +44,7 @@ import type { StatusMode, VoiceButtonMode } from "../samsara/VoiceStatus";
 // CONSTANTS
 // ============================================
 /** Each affirmation always begins with "I am"; the completing word is the
- *  part rendered in the fancy amber italic. */
+ *  part rendered in the fancy green italic. */
 const AFFIRMATION_PREFIX = "I am";
 const AFFIRMATIONS: string[] = [
   "enough",
@@ -313,7 +313,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   if (isComplete) {
     return (
       <Screen bgColor="black">
-        <PurpleGradientBackground />
+        <GreenAuroraBackground />
         <Row align="center" justify="flex-end" px="default" py="xxs">
           <IconButton
             icon={<XMarkIcon />}
@@ -333,7 +333,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
             }}
           >
             <Box mb="lg">
-              <HeartIcon size={64} color={colors.secondary.amber} />
+              <HeartIcon size={64} color={colors.secondary.green} />
             </Box>
             <Typography variant="h2" align="center">
               Session complete
@@ -373,7 +373,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   // ============================================
   return (
     <Screen bgColor="black">
-      <PurpleGradientBackground />
+      <GreenAuroraBackground />
 
       {/* Header: close (right) only — no nav tabs, no progress bar */}
       <Row align="center" justify="flex-end" px="default" py="xxs">
@@ -404,7 +404,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
             Read this aloud
           </Typography>
 
-          {/* "I am" + completing word in fancy amber italic. Keyed by index so
+          {/* "I am" + completing word in fancy green italic. Keyed by index so
               each release cross-fades the words. */}
           <Animated.View
             key={index}
@@ -416,7 +416,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
               {AFFIRMATION_PREFIX}{" "}
               <Typography
                 variant="h1-italic"
-                style={{ color: colors.secondary.amber }}
+                style={{ color: colors.secondary.green }}
               >
                 {AFFIRMATIONS[index]}
               </Typography>

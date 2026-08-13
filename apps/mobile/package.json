@@ -3,10 +3,11 @@
   "version": "1.0.0",
   "main": "index.ts",
   "scripts": {
-    "start": "expo start",
-    "android": "expo run:android",
-    "ios": "expo run:ios",
-    "web": "expo start --web"
+    "start": "node scripts/build-prompts.mjs && expo start",
+    "android": "node scripts/build-prompts.mjs && expo run:android",
+    "ios": "node scripts/build-prompts.mjs && expo run:ios",
+    "web": "node scripts/build-prompts.mjs && expo start --web",
+    "prompts:build": "node scripts/build-prompts.mjs"
   },
   "dependencies": {
     "@amplitude/analytics-react-native": "^1.5.52",

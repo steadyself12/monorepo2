@@ -2,14 +2,15 @@
  * AuroraWaveBackground
  *
  * Full-screen living gradient for the TEST Samsara session. The screen stays
- * BLACK — slow aurora ribbons of yellow, pink and green drift through the middle
- * of it as faint light, so it feels alive without becoming a colourful screen.
+ * BLACK — slow aurora ribbons of yellow, pink and green drift across its upper
+ * half as faint light, so it feels alive without becoming a colourful screen.
  * Colour is the accent here, not the subject.
  *
  * How it's built, and why:
- *  - LAYER 1 base: black, with only a trace of the app's purple at the very
- *    centre. That trace matters — without any bed the hues read as neon stripes
- *    on a void instead of light in a dark room — but it stays near-black.
+ *  - LAYER 1 base: black, with only a trace of the app's purple where the
+ *    ribbons are. That trace matters — without any bed the hues read as neon
+ *    stripes on a void instead of light in a dark room — but it stays
+ *    near-black, and its centre sits high to follow them.
  *  - LAYER 2 ribbons: each ribbon is a wide band whose top and bottom edges are
  *    the SAME sum of two sine waves at different frequencies, so it undulates
  *    organically instead of marching like a single sine. Each has its own speed,
@@ -31,7 +32,7 @@
  * is limited to the static decorations in GradientBackground.tsx.
  */
 import React from "react";
-import { Platform, StyleSheet, useWindowDimensions } from "react-native";
+import { Platform, StyleSheet, View, useWindowDimensions } from "react-native";
 import {
   Blur,
   Canvas,
@@ -44,11 +45,8 @@ import {
   useClock,
   vec,
 } from "@shopify/react-native-skia";
-import Animated, {
-  useAnimatedStyle,
+import {
   useDerivedValue,
-  withTiming,
-  Easing,
   type SharedValue,
 } from "react-native-reanimated";
 
@@ -96,10 +94,14 @@ interface BandConfig {
 
 // Speeds are intentionally tiny: a full wave takes ~20-40s to cross. Anything
 // faster stops reading as calm, which is the whole point of the screen.
+//
+// The `y` values keep the whole composition in the TOP HALF of the screen, above
+// and around the orb. Below it — where the CTA and the "I can't speak now" link
+// sit — stays black, which is both cleaner and keeps that text off the colour.
 const BANDS: BandConfig[] = [
   {
     color: AURORA_PINK,
-    y: 0.3,
+    y: 0.16,
     thickness: 0.16,
     a1: 0.055,
     k1: 1.1,
@@ -114,7 +116,7 @@ const BANDS: BandConfig[] = [
   },
   {
     color: AURORA_YELLOW,
-    y: 0.52,
+    y: 0.34,
     thickness: 0.12,
     a1: 0.045,
     k1: 0.8,
@@ -129,7 +131,7 @@ const BANDS: BandConfig[] = [
   },
   {
     color: AURORA_GREEN,
-    y: 0.73,
+    y: 0.52,
     thickness: 0.18,
     a1: 0.06,
     k1: 1.3,
@@ -146,7 +148,7 @@ const BANDS: BandConfig[] = [
   // bright hues back to the app's purple. iOS only (see BAND_COUNT).
   {
     color: AURORA_VIOLET,
-    y: 0.13,
+    y: 0.04,
     thickness: 0.22,
     a1: 0.04,
     k1: 0.7,
@@ -179,47 +181,26 @@ const GROUP_BLUR = 0.06;
 // off-screen — otherwise the blur reveals a soft seam down each edge.
 const OVERHANG = 0.18;
 
-// Dimming applied when `active` goes false: the aurora stays on screen (a hard
-// cut to black would be jarring mid-session) but drops back so the breathing orb
-// owns the stage.
-const IDLE_OPACITY = 0.3;
-const FADE_MS = 1400;
-
 // ============================================
 // COMPONENT
 // ============================================
-export interface AuroraWaveBackgroundProps {
-  /**
-   * Full intensity while true; fades back to a quiet wash when false. Drive this
-   * from "is the user still on the first screen" so the ribbons recede once the
-   * breathing program takes over.
-   */
-  active?: boolean;
-}
-
-export const AuroraWaveBackground: React.FC<AuroraWaveBackgroundProps> = ({
-  active = true,
-}) => {
+/**
+ * Renders at one constant intensity for the whole session. It deliberately does
+ * NOT dim per phase: the aurora is the room the session happens in, and a
+ * background that brightens and fades as phases change reads as the app
+ * changing screens rather than one continuous place.
+ */
+export const AuroraWaveBackground: React.FC = () => {
   const { width, height } = useWindowDimensions();
   const clock = useClock();
 
-  const fadeStyle = useAnimatedStyle(() => ({
-    opacity: withTiming(active ? 1 : IDLE_OPACITY, {
-      duration: FADE_MS,
-      easing: Easing.bezier(0.35, 0, 0.65, 1),
-    }),
-  }));
-
   return (
-    <Animated.View
-      pointerEvents="none"
-      style={[StyleSheet.absoluteFill, styles.layer, fadeStyle]}
-    >
+    <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.layer]}>
       <Canvas style={StyleSheet.absoluteFill}>
         {/* LAYER 1 — the black bed, with a trace of purple at its centre. */}
         <Rect x={0} y={0} width={width} height={height}>
           <RadialGradient
-            c={vec(width * 0.5, height * 0.42)}
+            c={vec(width * 0.5, height * 0.3)}
             r={Math.max(width, height) * 0.85}
             colors={BASE_GRADIENT}
             positions={BASE_STOPS}
@@ -259,7 +240,7 @@ export const AuroraWaveBackground: React.FC<AuroraWaveBackgroundProps> = ({
             the CTA keep their contrast wherever the ribbons have drifted. */}
         <Rect x={0} y={0} width={width} height={height}>
           <RadialGradient
-            c={vec(width * 0.5, height * 0.45)}
+            c={vec(width * 0.5, height * 0.32)}
             r={Math.max(width, height) * 0.7}
             colors={[
               "rgba(0,0,0,0)",
@@ -271,7 +252,7 @@ export const AuroraWaveBackground: React.FC<AuroraWaveBackgroundProps> = ({
           />
         </Rect>
       </Canvas>
-    </Animated.View>
+    </View>
   );
 };
 

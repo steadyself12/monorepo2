@@ -24,6 +24,11 @@ import {
   loadSamsaraPrompt,
   type SamsaraPromptVariant,
 } from "./promptLoader";
+import {
+  createPcm16StreamState,
+  upsample24kTo48k,
+  type Pcm16StreamState,
+} from "./pcmAudio";
 // Android: Use expo-audio-stream for proper PCM recording
 import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
 import type { AudioDataEvent } from "@mykin-ai/expo-audio-stream";
@@ -69,6 +74,27 @@ interface RealtimeEvent {
 // Session duration in milliseconds (300 seconds = 5 minutes)
 const SESSION_DURATION_MS = 300 * 1000;
 
+// ── VOICE SPEED (Realtime `audio.output.speed`) ─────────────────────────────
+// A post-processing multiplier on the generated audio: 1.0 = as generated, and
+// the API accepts 0.25–1.5, changeable only BETWEEN model turns. Because it is
+// applied after generation it is the only RELIABLE speed lever — the prompt's
+// "speak slowly" wording steers marin's delivery but drifts back toward a
+// conversational pace as the session goes on.
+//
+// CURRENTLY OFF (both 1.0), on purpose. Slowing grounding to 0.85 made the
+// voice audibly glitchy: `speed` is a time-stretch applied AFTER generation, and
+// its artifacts landed on top of the client-side 24k→48k upsample, which at the
+// time restarted its interpolation from silence at every chunk boundary. That
+// upsample bug is fixed (see pcmAudio.ts), so a milder stretch is worth
+// re-trying — set GROUNDING_VOICE_SPEED to 0.9 and listen. Below ~0.85 the
+// stretch itself is audible regardless.
+//
+// With both at 1.0 no mid-session audio reconfigure is sent at all (see
+// slowVoiceForGrounding), so the pacing comes purely from the prompt — which is
+// where "softer and slower from Phase 2 onwards" is also stated.
+const OPENING_VOICE_SPEED = 1.0;
+const GROUNDING_VOICE_SPEED = 1.0;
+
 // ── GUIDED BREATHING (deterministic 4-7-8) ──────────────────────────────────
 // The live (generative) AI is muted once the user confirms "yes" to Samsara's
 // "Are you ready?", and the deterministic breathingController (pre-rendered
@@ -88,6 +114,16 @@ const BREATHING_SETUP_LINE_RE =
 // yes-like reply starts the deterministic program.
 const BREATHING_READY_PROMPT_RE = /\bare you ready\b/i;
 
+// The hand-off from 5-4-3-2 grounding into PMR. promptTest.md ends the
+// grounding block with the verbatim line "Let's release some tension from your
+// body."; the first PMR instruction ("Raise your shoulders up to your ears") is
+// matched too, in case she runs the two together and the transition line is
+// paraphrased. TEST variant only — it moves the session phase to "body", which
+// is what takes the microphone away for PMR (the user follows PMR, they don't
+// answer it). See SessionPhase.
+const PMR_HANDOFF_RE =
+  /\b(?:release\s+(?:some\s+)?tension|shoulders\s+up\s+to\s+your\s+ears)\b/i;
+
 // The user's confirmation to "Are you ready?" — a yes-like reply, matched
 // against the USER transcript only while awaitingReadyConfirmation.
 const USER_READY_CONFIRMATION_RE =
@@ -103,10 +139,11 @@ class SamsaraRealtimeService {
   private currentSound: Audio.Sound | null = null;
   private currentTempFile: string | null = null;
   private sessionReady = false;
-  // Which session script to run: "default" = prompt.md (live), "test" =
-  // promptTest.md (breathing-first, reached from the home screen TEST button).
+  // Which session script to run: "test" = promptTest.md (breathing-first) — the
+  // real session, hence the default; "default" = prompt.md, the older
+  // conversation-first script kept for comparison.
   // Set via setVariant() BEFORE connect().
-  private variant: SamsaraPromptVariant = "default";
+  private variant: SamsaraPromptVariant = "test";
   // Coarse session phase for the TEST variant's on-screen indicator.
   private sessionPhase: SessionPhase = "breathe";
   private onSessionPhaseChange: SessionPhaseCallback | null = null;
@@ -131,6 +168,20 @@ class SamsaraRealtimeService {
   private hasActiveResponse = false;
   private streamingChunkCount = 0;
   private useStreamingPlayback = Platform.OS === "ios"; // Only iOS - Android uses buffered
+  // Interpolation + byte-alignment state carried across ONE response's audio
+  // deltas (see pcmAudio.ts). Reset per response, never across — two responses
+  // are two separate streams.
+  private upsampleState: Pcm16StreamState = createPcm16StreamState();
+  // Dead-air guard: see scheduleSilenceNudge.
+  private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null;
+  private consecutiveSilenceNudges = 0;
+  // The playback config currently applied to ExpoPlayAudioStream, so the engine
+  // is not reconfigured before every single response. Reconfiguring is not free:
+  // it re-plumbs the AVAudioEngine, and doing it immediately before feeding the
+  // first chunk of a response is heard as a glitch on that chunk. Cleared when
+  // the breathing controller takes the engine over with its OWN config, so the
+  // live config is genuinely re-applied afterwards rather than assumed.
+  private appliedSoundConfig: string | null = null;
 
   // Session timing
   private sessionStartTime: number = 0;
@@ -184,6 +235,13 @@ class SamsaraRealtimeService {
   private isUserSpeaking = false;
   private userTurnStartMs = 0;
   private static readonly MIN_USER_TURN_MS = 250; // Ignore taps shorter than this
+  // Dead-air guard (see scheduleSilenceNudge). Measured from the END OF THE
+  // RESPONSE EVENT, not the end of her speech, which is still playing out
+  // locally for a few seconds after — so the real quiet before a nudge is
+  // shorter than this. Long enough that thinking about "5 things you can see"
+  // is never interrupted.
+  private static readonly SILENCE_NUDGE_MS = 22000;
+  private static readonly MAX_CONSECUTIVE_SILENCE_NUDGES = 2;
   private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
   private lastFileSize = 0;
   private actualSampleRate = 24000; // Will be read from WAV header
@@ -339,7 +397,7 @@ class SamsaraRealtimeService {
   /**
    * Choose which session script to run. "test" loads promptTest.md — the
    * breathing-first variant whose Phase 1 greets, explains why breathing helps
-   * and asks "Are you ready?" on a mic-less screen, then waits for the USER to
+   * on a mic-less screen and asks nothing, then waits for the USER to
    * tap into breathing. Call before connect().
    */
   setVariant(variant: SamsaraPromptVariant) {
@@ -506,6 +564,10 @@ class SamsaraRealtimeService {
           // (which also warms the scripted clips). The orb itself is driven by
           // the deterministic breathingController, not these cues.
           this.scanForBreathingCues();
+          // TEST variant: watch the same streaming text for the PMR hand-off,
+          // so the mic disappears as she says the line rather than after the
+          // whole response has finished.
+          this.scanForSessionPhaseCues();
           break;
 
         case "response.audio_transcript.done":
@@ -571,6 +633,9 @@ class SamsaraRealtimeService {
 
         case "response.done":
           this.hasActiveResponse = false;
+          // Samsara just finished a turn, so from here we are WAITING on the
+          // user. Arm the dead-air guard (see scheduleSilenceNudge).
+          this.scheduleSilenceNudge();
           // Check if session should end
           if (this.isSessionEnding) {
             this.completeSession();
@@ -578,6 +643,7 @@ class SamsaraRealtimeService {
           break;
 
         case "response.created":
+          this.clearSilenceNudge();
           this.hasActiveResponse = true;
           this.onSpeakingChange?.(true);
           // STREAMING MODE: Initialize for new response
@@ -679,7 +745,7 @@ class SamsaraRealtimeService {
 
   /**
    * Compact safety net for the TEST session if promptTest.md can't be read.
-   * Mirrors Phase 1's shape: greet, name the plan, ask "Are you ready?", wait.
+   * Mirrors Phase 1's shape: greet, name the plan, then wait in silence.
    */
   private fallbackTestInstructions(): string {
     const name = this.userName;
@@ -688,11 +754,15 @@ class SamsaraRealtimeService {
 
 VOICE: A warm, gentle woman. Speak VERY softly, slowly and kindly — a caring, tender presence beside the user. Never flat, clipped or robotic. Never repeat a phrase you have already used this session.
 
-PHASE 1 — BREATHE: Your opening line, said softly and then followed by SILENCE: "Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing. Are you ready?" Begin with a soft "Hey", pause ~1 second, then the name, then continue. End on "Are you ready?" and say nothing more. Do NOT offer a choice between talking and breathing. Do NOT ask how they feel or what is wrong. Do NOT count or begin breathing yourself — the user has no microphone on this screen; they tap a button and the app runs the breathing while you stay MUTED. You will be told when it has finished.
+PHASE 1 — BREATHE: Your opening line, said softly and then followed by SILENCE: "Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing." Begin with a soft "Hey", pause ~1 second, then the name, then continue. Say nothing after that line and ask NO question — no "Are you ready?", no choice between talking and breathing, nothing about how they feel. Do NOT count or begin breathing yourself — the user has no microphone on this screen; they tap a button and the app runs the breathing while you stay MUTED. You will be told when it has finished.
 
-PHASE 2 — GROUNDING: Then guide 5-4-3-2-1 ("Look around. Tell me 5 things you can see." → 4 you can touch → 3 you can hear → 2 you can smell → 1 you can taste), waiting ~3 seconds after each, then brief progressive muscle relaxation.
+FROM PHASE 2 ONWARDS: speak even more softly and slowly than in Phase 1, and ask ONE question per turn — ask it, then STOP and end your turn and wait in silence for their reply. You cannot pause mid-sentence to listen, so ending the turn IS how you listen. Never run several steps together and never answer your own question.
 
-PHASE 3 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on.
+PHASE 2 — GROUNDING: Then guide 5-4-3-2 ("Look around. Tell me 5 things you can see." → then TEXTURE → 3 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste). The TEXTURE step replaces "4 things you can touch" and is built from THEIR answer: take the objects they just said they could see and ask what each one feels like, one at a time, by name ("Reach out and put your hand on that mug. What's the texture of it?"). Aim for about four, use their objects only, pick ones they can actually reach, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). Never answer with a bare "Good." — say one short warm line about something they actually named ("Your dog, right there with you.") before the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — tell them where they are up to and help them find the rest ("That's three. Two more — what else is in front of you?"), at most twice, then let it go kindly.
+
+PHASE 3 — BODY: Brief progressive muscle relaxation (shoulders, fists, legs — tense, hold, release), guided slowly with calming phrases between muscle groups.
+
+PHASE 4 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on — still one per turn, then wait.
 
 Keep chatting supportively until the system says "[SYSTEM: wrap up]", and only say goodbye after that.
 
@@ -721,7 +791,7 @@ IF THEY CHOOSE TO TALK: warmly say you are here, that they do not have to go thr
 
 IF THEY CHOOSE TO BREATHE: agree warmly in your own fresh words, tell them you will do a 4-second inhale, a 7-second hold and an 8-second exhale, then ask exactly "Are you ready?" — VERBATIM, the app reads this line — and WAIT for them to confirm. The instant they say yes, begin "Breathe in... one... two... three... four." and say nothing else first.
 
-AFTER BREATHING: continue into 5-4-3-2-1 grounding ("Look around. Tell me 5 things you can see." → 4 you can touch → 3 you can hear → 2 you can smell → 1 you can taste), then brief progressive muscle relaxation, then cognitive restructuring: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Ask a question after every exercise.
+AFTER BREATHING: continue into 5-4-3-2 grounding ("Look around. Tell me 5 things you can see." → then ask what the things THEY just named feel like, one at a time by name, aiming for about four textures → 3 you can hear → 2 you can smell, ending there — there is NO taste step and no "4 things you can touch"), then brief progressive muscle relaxation, then cognitive restructuring: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Ask a question after every exercise.
 
 Keep chatting supportively until the system says "[SYSTEM: wrap up]", and only say goodbye after that.
 
@@ -743,27 +813,70 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         type: "realtime",
         output_modalities: ["audio"],
         instructions: this.buildInstructions(),
-        audio: {
-          input: {
-            format: { type: "audio/pcm", rate: 24000 }, // 24kHz, matches recorder
-            transcription: { model: "whisper-1" },
-            // PUSH-TO-TALK: disable server VAD (turn_detection = null) so the
-            // server does NOT auto-commit/auto-respond. The client drives the
-            // conversation: it appends audio only while the user holds the
-            // speak button, then sends input_audio_buffer.commit +
-            // response.create on release. See beginUserTurn/commitUserTurn.
-            turn_detection: null,
-          },
-          output: {
-            format: { type: "audio/pcm", rate: 24000 },
-            // marin: newest GA voice — the FEMALE voice (cedar is male).
-            // Softer + warmer + more natural than the legacy "shimmer"
-            // (OpenAI recommends marin or cedar for best quality). Samsara is
-            // a woman; marin is steerable, so the VOICE instruction below
-            // shapes it into a very soft, kind, gentle presence.
-            voice: "marin",
-          },
-        },
+        audio: this.audioConfig(OPENING_VOICE_SPEED),
+      },
+    });
+  }
+
+  /**
+   * The session's whole `audio` block at a given voice speed. Built in one place
+   * because it has two senders: configureSession (opening speed) and, when the
+   * two speeds differ, the grounding hand-off (see slowVoiceForGrounding).
+   *
+   * Sent WHOLE both times, deliberately. A session.update carrying just
+   * `audio: { output: { speed } }` would drop the sibling blocks — and the input
+   * block's `turn_detection: null` is the ONLY thing keeping the server from
+   * auto-committing audio and answering on its own (server VAD is the API
+   * default). Losing it mid-session would break push-to-talk, not just the
+   * pacing.
+   */
+  private audioConfig(speed: number) {
+    return {
+      input: {
+        format: { type: "audio/pcm", rate: 24000 }, // 24kHz, matches recorder
+        transcription: { model: "whisper-1" },
+        // PUSH-TO-TALK: disable server VAD (turn_detection = null) so the
+        // server does NOT auto-commit/auto-respond. The client drives the
+        // conversation: it appends audio only while the user holds the
+        // speak button, then sends input_audio_buffer.commit +
+        // response.create on release. See beginUserTurn/commitUserTurn.
+        turn_detection: null,
+      },
+      output: {
+        format: { type: "audio/pcm", rate: 24000 },
+        // marin: newest GA voice — the FEMALE voice (cedar is male).
+        // Softer + warmer + more natural than the legacy "shimmer"
+        // (OpenAI recommends marin or cedar for best quality). Samsara is
+        // a woman; marin is steerable, so the VOICE instruction below
+        // shapes it into a very soft, kind, gentle presence.
+        voice: "marin",
+        // Post-processing pace multiplier — see OPENING/GROUNDING_VOICE_SPEED.
+        speed,
+      },
+    };
+  }
+
+  /**
+   * Slow Samsara's voice down for the rest of the session, from the grounding
+   * hand-off onwards. `audio.output.speed` is post-processing applied to the
+   * generated audio, so unlike a prompt instruction it ALWAYS takes effect —
+   * the "speak softly" wording in the prompt only nudges marin's delivery, and
+   * it drifts back to a conversational pace over a long session.
+   *
+   * The API only accepts a speed change BETWEEN model turns, which is exactly
+   * where this is called from: the live AI was muted for the whole breathing
+   * program, so no response is in flight when the breathing finishes.
+   *
+   * No-op while the two speeds are equal (the current default) — there is no
+   * reason to re-plumb the session's audio mid-flow to change nothing.
+   */
+  private slowVoiceForGrounding() {
+    if (GROUNDING_VOICE_SPEED === OPENING_VOICE_SPEED) return;
+    this.sendEvent({
+      type: "session.update",
+      session: {
+        type: "realtime",
+        audio: this.audioConfig(GROUNDING_VOICE_SPEED),
       },
     });
   }
@@ -1037,14 +1150,14 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
 
   /**
    * TEST session's opening (Phase 1 — Breathe): greet, lay out the plan
-   * (breathing → grounding → reframing), ask "Are you ready?", then go SILENT.
+   * (breathing → grounding → reframing), then go SILENT — asking NOTHING.
    * There is NO talk-or-breathe choice, and no microphone on this screen — the
    * user taps "Let's regulate together" and the app runs the breathing itself.
    */
   private testGreetingKickoff(name: string | null): string {
     const namePart = name ? `${name}... ` : "";
-    const line = `Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing. Are you ready?`;
-    return `The user just opened the app. Say ONLY the opening line below, then STOP and stay completely silent.\n\nSay this, in your own soft, calm voice, very close to exactly as written:\n\n"${line}"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently through the rest. Each "..." marks a ~1 second pause.\n\nCRITICAL: end on "Are you ready?" and then SAY NOTHING MORE. Do NOT offer a choice between talking and breathing. Do NOT ask what is wrong or how they feel. Do NOT ask any other question. Do NOT start counting or begin the breathing yourself. Do NOT re-ask or fill the silence — the user cannot reply by voice on this screen; they tap a button, and the app performs the breathing. Just wait.`;
+    const line = `Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing.`;
+    return `The user just opened the app. Say ONLY the opening line below, then STOP and stay completely silent.\n\nSay this, in your own soft, calm voice, very close to exactly as written:\n\n"${line}"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently through the rest. Each "..." marks a ~1 second pause.\n\nCRITICAL: end on "...grounding and reframing." and then SAY NOTHING MORE. Ask NO question at all — do NOT ask "Are you ready?", do NOT ask whether they want to talk or breathe, and do NOT ask how they feel or what is wrong. Do NOT start counting or begin the breathing yourself. Do NOT add anything after the line or fill the silence — the user cannot reply by voice on this screen; they tap a button, and the app performs the breathing. Just wait.`;
   }
 
   // ============================================
@@ -1064,6 +1177,11 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     // the scripted clips own the audio — ignore a stray press of the speak
     // button so the user's mic never streams over the breathing cues.
     if (this.deterministicBreathing) return;
+
+    // The user is answering — cancel the dead-air nudge and forget the count,
+    // so a later pause gets the full allowance again.
+    this.clearSilenceNudge();
+    this.consecutiveSilenceNudges = 0;
 
     // If Samsara is speaking, barge in: stop local playback and cancel the
     // in-flight server response. Only send response.cancel when the server
@@ -1602,18 +1720,42 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     this.isStreamingPlayback = true;
     this.isPlayingAudio = true;
     this.streamingChunkCount = 0;
+    // A new response is a new stream: start interpolation from silence rather
+    // than from the last sample of the PREVIOUS response.
+    this.upsampleState = createPcm16StreamState();
 
-    // Configure sound player for streaming at 48kHz (we upsample from 24kHz)
+    await this.applyLiveSoundConfig();
+
+    if (__DEV__) console.log(`[RealtimeVoice] Started streaming: ${responseId}`);
+  }
+
+  /**
+   * Put ExpoPlayAudioStream into the live AI's playback config: 48kHz (we
+   * upsample from the API's 24kHz — the library does not accept 24kHz on iOS)
+   * and voiceProcessing mode. No-op when it is already applied.
+   *
+   * PUBLIC-ish contract: call this while the engine is SILENT if you can. It is
+   * awaited by startStreamingPlayback as a safety net, but that runs with the
+   * first chunk of a response about to be enqueued — reconfiguring there is
+   * exactly the moment a glitch is audible. The breathing hand-off calls it
+   * during the silence after the last cue clip instead, so by the time grounding
+   * speaks, the engine is already set up. See continueAfterBreathing.
+   */
+  private async applyLiveSoundConfig(): Promise<void> {
+    const key = "live:48000:voiceProcessing";
+    if (this.appliedSoundConfig === key) return;
+    // Optimistic, so a concurrent caller doesn't reconfigure in parallel.
+    this.appliedSoundConfig = key;
     try {
       await ExpoPlayAudioStream.setSoundConfig({
-        sampleRate: 48000, // We upsample 24kHz → 48kHz
+        sampleRate: 48000,
         playbackMode: "voiceProcessing", // Optimized for voice
       });
     } catch {
-      // Ignore config errors - will use defaults
+      // Ignore config errors - will use defaults. Forget the key so the next
+      // call retries rather than trusting a config that never landed.
+      this.appliedSoundConfig = null;
     }
-
-    if (__DEV__) console.log(`[RealtimeVoice] Started streaming: ${responseId}`);
   }
 
   /**
@@ -1629,8 +1771,11 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     }
 
     try {
-      // Resample 24kHz → 48kHz for expo-audio-stream compatibility
-      const resampled48k = this.upsample24kTo48k(base64Audio);
+      // Resample 24kHz → 48kHz for expo-audio-stream compatibility. The state
+      // threads interpolation + byte alignment across the response's chunks —
+      // without it every chunk boundary is a click. See pcmAudio.ts.
+      const resampled48k = upsample24kTo48k(base64Audio, this.upsampleState);
+      if (!resampled48k) return;
 
       // Use playSound which queues audio by turnId
       // This handles seamless transitions between chunks
@@ -1651,51 +1796,6 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       this.useStreamingPlayback = false;
       this.audioChunks.push(base64Audio);
     }
-  }
-
-  /**
-   * Upsample 24kHz PCM16 to 48kHz using linear interpolation
-   * This is fast and produces smooth audio without artifacts
-   */
-  private upsample24kTo48k(base64Audio: string): string {
-    // Decode base64 to binary string
-    const binaryStr = global.atob(base64Audio);
-    const srcSamples = binaryStr.length / 2;
-
-    // Output will be exactly 2x the samples (24k → 48k)
-    const dstSamples = srcSamples * 2;
-    const output = new Uint8Array(dstSamples * 2);
-
-    let prevSample = 0;
-
-    for (let i = 0; i < srcSamples; i++) {
-      // Read source sample (little-endian 16-bit signed)
-      let sample = binaryStr.charCodeAt(i * 2) | (binaryStr.charCodeAt(i * 2 + 1) << 8);
-      if (sample >= 0x8000) sample -= 0x10000; // Convert to signed
-
-      // Linear interpolation: insert interpolated sample between prev and current
-      const interpSample = Math.round((prevSample + sample) / 2);
-
-      // Write interpolated sample (at position i*2)
-      const interpUnsigned = interpSample < 0 ? interpSample + 0x10000 : interpSample;
-      output[i * 4] = interpUnsigned & 0xff;
-      output[i * 4 + 1] = (interpUnsigned >> 8) & 0xff;
-
-      // Write original sample (at position i*2 + 1)
-      const sampleUnsigned = sample < 0 ? sample + 0x10000 : sample;
-      output[i * 4 + 2] = sampleUnsigned & 0xff;
-      output[i * 4 + 3] = (sampleUnsigned >> 8) & 0xff;
-
-      prevSample = sample;
-    }
-
-    // Convert back to base64
-    let outputStr = "";
-    for (let i = 0; i < output.length; i++) {
-      outputStr += String.fromCharCode(output[i]);
-    }
-
-    return global.btoa(outputStr);
   }
 
   /**
@@ -1943,6 +2043,25 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
+   * Scan Samsara's streamed transcript for coarse session-phase transitions the
+   * breathing controller can't tell us about. Currently just grounding -> body
+   * (the PMR hand-off).
+   *
+   * Guarded on the CURRENT phase rather than a one-shot flag, so it can only
+   * ever move forward: the PMR cue words appearing again later (she may recap
+   * "that tension you released") can't drag a reframe session back to "body".
+   * TEST variant only — nothing else reads sessionPhase.
+   */
+  private scanForSessionPhaseCues() {
+    if (this.variant !== "test") return;
+    if (this.sessionPhase !== "grounding") return;
+    if (!this.currentAssistantText) return;
+    if (PMR_HANDOFF_RE.test(this.currentAssistantText)) {
+      this.setSessionPhase("body");
+    }
+  }
+
+  /**
    * The user confirmed "yes" to "Are you ready?". Hand off from conversation
    * mode into the deterministic breathing program: mute the live AI (cancel its
    * in-flight counting response + stop local playback), put the orb into the
@@ -1989,6 +2108,11 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         // A stop (disconnect / session end) may have landed while we awaited.
         if (!this.deterministicBreathing) return;
 
+        // The controller is about to set its OWN playback config (it plays the
+        // clips in "regular" mode on iOS, which voiceProcessing's AGC would duck).
+        // Forget ours so it is genuinely re-applied at the hand-off back.
+        this.appliedSoundConfig = null;
+
         await breathingController.start(DEFAULT_478_PLAN, {
           onPhase: (phase, durationMs) => {
             // phase === null is the end step (orb → ambient) while the "let's
@@ -2014,7 +2138,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   /**
    * The deterministic breathing program finished (end clip done). Return the orb
    * to ambient and re-engage the live AI to continue the session into the
-   * 5-4-3-2-1 grounding exercise (the end clip already delivered the transition
+   * 5-4-3-2 grounding exercise (the end clip already delivered the transition
    * line, so we tell the model not to repeat it).
    */
   private finishDeterministicBreathing() {
@@ -2031,13 +2155,87 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
+   * DEAD-AIR GUARD. Samsara now ends her turn after every question and waits —
+   * and with server VAD disabled (push-to-talk), "waiting" is unbounded: if the
+   * user never holds the button, nothing at all happens. That is how Phase 3
+   * (Body) used to strand the session: PMR ends on "How does your body feel
+   * now?" and simply stopped forever.
+   *
+   * So after each of her turns, if the user hasn't started speaking within
+   * SILENCE_NUDGE_MS, ask her for ONE gentle check-in line. Bounded by
+   * MAX_CONSECUTIVE_SILENCE_NUDGES so a user who has genuinely put the phone
+   * down isn't nagged in a loop; the count resets the moment they speak.
+   *
+   * Not armed during "breathe": Phase 1's silence after "Are you ready?" is
+   * required by the script (the user answers by TAPPING, not by voice).
+   */
+  private scheduleSilenceNudge() {
+    this.clearSilenceNudge();
+    if (!this.isConnected || this.isSessionEnding) return;
+    if (this.deterministicBreathing) return;
+    if (this.sessionPhase === "breathe") return;
+    if (
+      this.consecutiveSilenceNudges >=
+      SamsaraRealtimeService.MAX_CONSECUTIVE_SILENCE_NUDGES
+    ) {
+      return;
+    }
+    this.silenceNudgeTimer = setTimeout(() => {
+      this.silenceNudgeTimer = null;
+      if (!this.isConnected || this.isSessionEnding) return;
+      if (this.deterministicBreathing || this.isUserSpeaking) return;
+      if (this.hasActiveResponse) return;
+      this.consecutiveSilenceNudges++;
+      if (__DEV__)
+        console.log(
+          `[RealtimeVoice] Dead air - nudging (${this.consecutiveSilenceNudges})`,
+        );
+      this.sendEvent({
+        type: "conversation.item.create",
+        item: {
+          type: "message",
+          role: "system",
+          content: [
+            {
+              type: "input_text",
+              text: "[SYSTEM: no reply yet] The user has not answered for a while. They may be stuck, unsure what you meant, or simply finding it hard. In ONE short, warm line: check they are still with you, or make the question easier by offering an example of the kind of answer you mean. Do NOT repeat your question word for word, do NOT stack a second question on top, and do NOT skip ahead to another exercise. Then stop and wait again.",
+            },
+          ],
+        },
+      });
+      this.sendEvent({ type: "response.create" });
+    }, SamsaraRealtimeService.SILENCE_NUDGE_MS);
+  }
+
+  /** Cancel a pending dead-air nudge (the user spoke, or we are speaking). */
+  private clearSilenceNudge() {
+    if (this.silenceNudgeTimer) {
+      clearTimeout(this.silenceNudgeTimer);
+      this.silenceNudgeTimer = null;
+    }
+  }
+
+  /**
    * Re-engage the live AI after deterministic breathing. The model retains the
    * conversation context (greeting → breathe choice → "Are you ready?" → "yes");
-   * we inject a system nudge so it continues into grounding without re-greeting
-   * or repeating the transition line, then request a response.
+   * we slow its voice down, inject a system nudge so it continues into grounding
+   * without re-greeting or repeating the transition line, then request a
+   * response.
+   *
+   * The nudge asks for ONE question and then silence. It used to say "continue
+   * into grounding... then move into cognitive restructuring", and the model did
+   * exactly that — it ran all five grounding steps AND its own "Good." / "Nice."
+   * answers in a single unbroken turn, so the user was never actually asked
+   * anything. A model turn cannot pause mid-response to listen (there is no
+   * server VAD here — the user holds a button to reply), so "wait for an answer"
+   * can only mean "end the turn". One question per turn is that rule.
    */
   private continueAfterBreathing() {
     if (!this.isConnected || !this.ws) return;
+    // Hand the audio engine back to the live AI's config NOW, in the silence
+    // after the last cue clip — not when grounding's first chunk arrives.
+    void this.applyLiveSoundConfig();
+    this.slowVoiceForGrounding();
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -2046,7 +2244,13 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         content: [
           {
             type: "input_text",
-            text: "[SYSTEM: breathing complete] The guided 4-7-8 breathing just finished and you already delivered the transition line. Continue directly into the 5-4-3-2-1 grounding exercise using your verbatim cue phrases, then move into cognitive restructuring. Do NOT repeat the transition line, re-greet, or re-introduce breathing.",
+            text:
+              "[SYSTEM: breathing complete] The guided 4-7-8 breathing just finished and you already delivered the transition line. " +
+              "Speak even more softly and slowly than before — the user is deeply calm now, so match that. " +
+              "Ask ONLY the first grounding question: \"Look around. Tell me 5 things you can see.\" " +
+              "Then STOP and end your turn — say nothing else, and do NOT answer it yourself. WAIT for the user to reply; they hold a button to speak, so it may take a few seconds and silence here is correct. " +
+              "From now on, every turn is ONE question or ONE short reflection, then silence. Never run several grounding steps together, and never move on until the user has answered. " +
+              "Do NOT repeat the transition line, re-greet, or re-introduce breathing.",
           },
         ],
       },
@@ -2254,6 +2458,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    */
   private async cleanup() {
     // Clear timers
+    this.clearSilenceNudge();
     if (this.sessionTimer) {
       clearTimeout(this.sessionTimer);
       this.sessionTimer = null;

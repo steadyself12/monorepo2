@@ -24,6 +24,9 @@ export const colors = {
     deepViolet: '#5239B8',
     /** Amber - used for journalling */
     amber: '#F4A528',
+    /** Green - used for affirmations. Taken from the logo's green so the
+     *  exercise ties back to the brand mark. */
+    green: '#3DC754',
     /** Sunrise beige - used for accents on orb glow and light aspects of theme */
     sunriseBeige: '#E8C8A0',
   },
@@ -226,6 +229,8 @@ export const colors = {
     amber08: 'rgba(243, 178, 0, 0.08)',
     /** Beige tint for cards - 8% opacity */
     beige08: 'rgba(242, 228, 187, 0.08)',
+    /** Green tint for cards - 8% opacity */
+    green08: 'rgba(61, 199, 84, 0.08)',
   },
 
   // ============================================

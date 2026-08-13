@@ -31,6 +31,7 @@ import { Asset } from "expo-asset";
 import * as FileSystem from "expo-file-system/legacy";
 import { ExpoPlayAudioStream } from "@mykin-ai/expo-audio-stream";
 import type { BreathingPhase } from "./types";
+import { createPcm16StreamState, upsample24kTo48k } from "./pcmAudio";
 
 // Bundled, pre-rendered cue clips (24kHz 16-bit mono WAVs rendered by
 // scripts/render-breathing-audio.mjs). `require` returns the Metro asset module
@@ -87,6 +88,7 @@ const BASE64_CHUNK_CHARS = (PCM_CHUNK_BYTES / 3) * 4;
  * only value that truly governs runtime behavior.
  */
 export interface BreathingPlan {
+  preRollMs: number;
   readyMs: number;
   cycles: number;
   inhaleMs: number;
@@ -96,6 +98,12 @@ export interface BreathingPlan {
 }
 
 export const DEFAULT_478_PLAN: BreathingPlan = {
+  // A silent beat between the user tapping "Let's regulate together" and
+  // Samsara's first word. The orb is already in its ready hold (emitted
+  // synchronously on the tap), so the screen responds instantly — this pause is
+  // for the USER: a moment to settle and put the phone down before anyone asks
+  // them to breathe. Starting the instant they tap felt like being rushed.
+  preRollMs: 2000,
   // The "Let's breathe together" ready clip is ~2.15s; size the ready step to
   // fit it so the last word isn't cut when the inhale clip fires.
   readyMs: 2500,
@@ -112,6 +120,19 @@ export const DEFAULT_478_PLAN: BreathingPlan = {
 // clip duration AND the fallback, so the orb's exhale is always the slow phase.
 // Dial up/down here to make the shrink slower/faster.
 const EXHALE_STRETCH = 1.6;
+
+// The clips are assembled on a strict PULSE: every spoken event — each phase's
+// cue word and every count — lands on a multiple of this interval, and each clip
+// ends exactly one pulse after its last count so the NEXT clip's cue lands on the
+// beat too (see scripts/repace-breathing-audio.mjs). That is what makes
+// inhale -> hold -> exhale read as one unbroken breath instead of three clips.
+//
+// EXHALE_STRETCH would break the pulse at the one remaining boundary
+// (exhale -> next inhale), since 13.5s x 1.6 = 21.6s is not a whole number of
+// pulses. So the stretched exhale is SNAPPED UP to the next whole pulse, keeping
+// the entire cycle on one grid. Snapping up (never down) also guarantees the
+// stretch is never shortened below its configured value.
+const PULSE_MS = 1500;
 
 // EXHALE_STRETCH leaves the orb contracting in SILENCE after marin's last count
 // (~8s at the current pacing). Rather than leave the user breathing into dead
@@ -188,9 +209,18 @@ class BreathingController {
   private turnSeq = 0;
   private currentTurnId: string | null = null;
 
-  /** Build the flat step list for a plan: ready → cycles × (inhale/hold/exhale) → end. */
+  /**
+   * Build the flat step list for a plan:
+   * pre-roll → ready → cycles × (inhale/hold/exhale) → end.
+   */
   private buildSteps(plan: BreathingPlan): Step[] {
-    const steps: Step[] = [{ phase: "ready", clip: "ready", ms: plan.readyMs }];
+    const steps: Step[] = [];
+    // Silent settling beat — same "ready" phase as the next step, so the orb
+    // simply holds small and still; no clip, nothing said. See preRollMs.
+    if (plan.preRollMs > 0) {
+      steps.push({ phase: "ready", clip: null, ms: plan.preRollMs });
+    }
+    steps.push({ phase: "ready", clip: "ready", ms: plan.readyMs });
     for (let i = 0; i < plan.cycles; i++) {
       steps.push({ phase: "inhale", clip: "inhale", ms: plan.inhaleMs });
       steps.push({ phase: "hold", clip: "hold", ms: plan.holdMs });
@@ -253,7 +283,12 @@ class BreathingController {
               payloadBase64:
                 Platform.OS === "android"
                   ? parsed.pcmBase64
-                  : upsample24kTo48k(parsed.pcmBase64),
+                  : // A whole clip is one stream, converted in one call, so the
+                    // state is fresh and never carries between clips.
+                    upsample24kTo48k(
+                      parsed.pcmBase64,
+                      createPcm16StreamState(),
+                    ),
               durationMs: parsed.durationMs,
             };
           }
@@ -452,7 +487,9 @@ class BreathingController {
       // step.ms is still the MEASURED voice length here — that's the offset the
       // affirmation needs, so capture it before stretching.
       const voiceMs = step.ms;
-      step.ms = Math.round(voiceMs * EXHALE_STRETCH);
+      const stretched = voiceMs * EXHALE_STRETCH;
+      // Snap up to a whole pulse so the next inhale's cue lands on the beat.
+      step.ms = Math.ceil(stretched / PULSE_MS) * PULSE_MS;
       if (!step.tailClip) continue;
       step.tailAtMs = voiceMs + AFFIRMATION_GAP_MS;
       // The next phase's clip clears this one's stream, so an affirmation that
@@ -573,43 +610,6 @@ function parseWavBase64(
     return null;
   }
   return { pcmBase64, durationMs };
-}
-
-/**
- * Upsample 24kHz PCM16 to 48kHz using linear interpolation — the same path the
- * live AI uses on iOS (expo-audio-stream doesn't support 24kHz on iOS, so the
- * iOS sound config is 48kHz and we upsample in JS). Duplicated here so the
- * controller is self-contained and stays decoupled from the realtime service.
- */
-function upsample24kTo48k(base64Audio: string): string {
-  const binaryStr = global.atob(base64Audio);
-  const srcSamples = binaryStr.length / 2;
-  const dstSamples = srcSamples * 2;
-  const output = new Uint8Array(dstSamples * 2);
-
-  let prevSample = 0;
-  for (let i = 0; i < srcSamples; i++) {
-    let sample =
-      binaryStr.charCodeAt(i * 2) | (binaryStr.charCodeAt(i * 2 + 1) << 8);
-    if (sample >= 0x8000) sample -= 0x10000; // to signed
-
-    const interpSample = Math.round((prevSample + sample) / 2);
-    const interpUnsigned = interpSample < 0 ? interpSample + 0x10000 : interpSample;
-    output[i * 4] = interpUnsigned & 0xff;
-    output[i * 4 + 1] = (interpUnsigned >> 8) & 0xff;
-
-    const sampleUnsigned = sample < 0 ? sample + 0x10000 : sample;
-    output[i * 4 + 2] = sampleUnsigned & 0xff;
-    output[i * 4 + 3] = (sampleUnsigned >> 8) & 0xff;
-
-    prevSample = sample;
-  }
-
-  let outputStr = "";
-  for (let i = 0; i < output.length; i++) {
-    outputStr += String.fromCharCode(output[i]);
-  }
-  return global.btoa(outputStr);
 }
 
 export const breathingController = new BreathingController();

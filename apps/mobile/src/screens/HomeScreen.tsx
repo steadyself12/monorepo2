@@ -14,11 +14,11 @@ import {
   Box,
   Typography,
   CogIcon,
+  PhoneIcon,
   ArrowRightIcon,
   ArrowUpIcon,
   colors,
   spacing,
-  LifebuoyIcon,
   SamsaraOrb,
   Center,
   getResponsiveOrbSize,
@@ -129,7 +129,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </TouchableOpacity>
           )}
           <IconButton
-            icon={<LifebuoyIcon color={colors.text.tertiary} />}
+            icon={<PhoneIcon color={colors.text.tertiary} />}
             variant="ghost"
             size="medium"
             onPress={handleHelpPress}

@@ -110,15 +110,29 @@ It returns to its ambient idle when you transition to grounding / PMR / cognitiv
 Because the orb follows your voice, say each cue line VERBATIM and at a calm,
 steady pace — the orb only moves when it hears the exact cue words.
 
-### 5-4-3-2-1 GROUNDING (60 sec) — VERBATIM cue phrases
+### GROUNDING (60 sec) — 5 see · 4 textures · 3 hear · 2 smell
 
 WAIT 3 SECONDS after each question. If no response, move on.
-"Look around. Tell me 5 things you can see." [WAIT 3 sec] "Good."
-"4 things you can touch." [WAIT 3 sec] "Nice."
+"Look around. Tell me 5 things you can see." [WAIT 3 sec]
+TEXTURE — built from what they just named, NOT a fixed line: ask what their own objects
+feel like, one at a time, by name. "Reach out and put your hand on that mug. What's the
+texture of it?" [WAIT] "And your jeans — what does that feel like?" [WAIT] Aim for about
+four. Use THEIR objects, never invent one, and pick ones they can actually reach; if
+everything they named is out of reach, ask for the nearest thing they CAN put a hand on.
+Ask for the texture — rough, smooth, cool, soft — and if they just say "nice", narrow it
+for them: "Cool, or warm? Smooth, or rough?" There is no "4 things you can touch" question.
 "3 things you can hear." [WAIT 3 sec] "Good."
-"2 things you can smell." [WAIT 3 sec] "Okay."
-"1 thing you can taste." [WAIT 3 sec] "Perfect. You're grounded."
+"2 things you can smell." [WAIT 3 sec] "Perfect. You're grounded."
 "Let's release some tension from your body."
+
+There is NO taste step — the exercise ends at smell. Never ask what they can taste.
+
+The see/hear/smell QUESTIONS above are verbatim; the acknowledgements are NOT. Never reply with a bare
+"Good." — say one short, warm line about something they actually named ("Your dog, right
+there with you.") before moving on, and never reuse a line. And COUNT what they gave you:
+if they named fewer than you asked for, don't move on — tell them where they are up to and
+help them find the rest ("That's three. Two more — what else is in front of you?"). Nudge
+at most twice, then let it go kindly. It is not a test.
 
 ### PMR (60 sec)
 
