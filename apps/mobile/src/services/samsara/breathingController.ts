@@ -42,10 +42,13 @@ const CLIPS = {
   hold: require("../../../assets/audio/breathing-hold.wav"),
   exhale: require("../../../assets/audio/breathing-exhale.wav"),
   end: require("../../../assets/audio/breathing-end.wav"),
-  // Affirmations, one per cycle — see AFFIRMATION_CLIPS.
+  // Affirmation pool — one drawn at random per cycle gap. See AFFIRMATION_POOL.
   affirm1: require("../../../assets/audio/breathing-affirm-1.wav"),
   affirm2: require("../../../assets/audio/breathing-affirm-2.wav"),
   affirm3: require("../../../assets/audio/breathing-affirm-3.wav"),
+  affirm4: require("../../../assets/audio/breathing-affirm-4.wav"),
+  affirm5: require("../../../assets/audio/breathing-affirm-5.wav"),
+  affirm6: require("../../../assets/audio/breathing-affirm-6.wav"),
 } as const;
 
 type ClipName = keyof typeof CLIPS;
@@ -78,7 +81,7 @@ const PCM_CHUNK_BYTES = 48000;
 const BASE64_CHUNK_CHARS = (PCM_CHUNK_BYTES / 3) * 4;
 
 /**
- * Fixed 4-7-8 plan. Each phase clip carries the cue + all its counts, spoken
+ * Fixed breathing plan (4 in / 6 hold / 8 out, four times). Each phase clip carries the cue + all its counts, spoken
  * by marin at its natural cadence (no forced 2s — that steering sounded
  * robotic). At runtime `start()` MEASURES each rendered clip's actual duration
  * (parsed from the WAV header) and uses THAT as the step's phase duration, so
@@ -97,7 +100,7 @@ export interface BreathingPlan {
   endMs: number;
 }
 
-export const DEFAULT_478_PLAN: BreathingPlan = {
+export const DEFAULT_BREATHING_PLAN: BreathingPlan = {
   // A silent beat between the user tapping "Let's regulate together" and
   // Samsara's first word. The orb is already in its ready hold (emitted
   // synchronously on the tap), so the screen responds instantly — this pause is
@@ -107,45 +110,62 @@ export const DEFAULT_478_PLAN: BreathingPlan = {
   // The "Let's breathe together" ready clip is ~2.15s; size the ready step to
   // fit it so the last word isn't cut when the inhale clip fires.
   readyMs: 2500,
-  cycles: 3,
-  inhaleMs: 8000, // fallback only — measured at runtime
-  holdMs: 14000, // fallback only — measured at runtime
-  exhaleMs: 16000, // fallback only — measured at runtime
+  cycles: 4,
+  // PRESCRIBED breath lengths — a true, real-time 4-6-8. These are the timing,
+  // not a fallback: the cue clips ("Breathe in") are ~1s of speech and say
+  // nothing about how long to breathe, so the orb and these constants are the
+  // pacer. See BREATH_PHASES in applyMeasuredDurations.
+  inhaleMs: 4000,
+  // 6s, not the textbook 7 — a 7s hold on top of a 4s inhale was long enough
+  // to start feeling like strain rather than settling.
+  holdMs: 6000,
+  exhaleMs: 8000,
   endMs: 2500,
 };
 
-// The exhale phase is stretched BEYOND marin's spoken count so the orb contracts
-// MUCH slower — it keeps shrinking gently after marin says "eight", with the
-// exhale ambient bed (myson-dr-55.m4a) filling the tail. Applied to the measured
-// clip duration AND the fallback, so the orb's exhale is always the slow phase.
-// Dial up/down here to make the shrink slower/faster.
-const EXHALE_STRETCH = 1.6;
+// The three phases whose length is PRESCRIBED by the plan rather than measured
+// from audio. Their clips are only cues ("Breathe in") — roughly a second of
+// speech against a 4-8s breath — so sizing a phase from its clip would collapse
+// it. Every other clip (ready, end, affirmations) is pure speech and IS sized
+// from its own audio.
+const BREATH_PHASES: ReadonlySet<BreathingPhase> = new Set<BreathingPhase>([
+  "inhale",
+  "hold",
+  "exhale",
+]);
 
-// The clips are assembled on a strict PULSE: every spoken event — each phase's
-// cue word and every count — lands on a multiple of this interval, and each clip
-// ends exactly one pulse after its last count so the NEXT clip's cue lands on the
-// beat too (see scripts/repace-breathing-audio.mjs). That is what makes
-// inhale -> hold -> exhale read as one unbroken breath instead of three clips.
+// A tiny line of encouragement in the still gap after each cycle's exhale. The
+// gap is its OWN step on `holdEmpty` (orb pinned small, lungs empty) so nothing
+// is counted while it speaks — the breath genuinely pauses rather than the
+// affirmation talking over a phase.
 //
-// EXHALE_STRETCH would break the pulse at the one remaining boundary
-// (exhale -> next inhale), since 13.5s x 1.6 = 21.6s is not a whole number of
-// pulses. So the stretched exhale is SNAPPED UP to the next whole pulse, keeping
-// the entire cycle on one grid. Snapping up (never down) also guarantees the
-// stretch is never shortened below its configured value.
-const PULSE_MS = 1500;
+// Drawn at RANDOM per gap, without repeating inside one session, so consecutive
+// sessions rarely sound alike. Wording is position-independent (see
+// scripts/render-breathing-audio.mjs), which is what makes shuffling safe.
+const AFFIRMATION_POOL: ClipName[] = [
+  "affirm1",
+  "affirm2",
+  "affirm3",
+  "affirm4",
+  "affirm5",
+  "affirm6",
+];
 
-// EXHALE_STRETCH leaves the orb contracting in SILENCE after marin's last count
-// (~8s at the current pacing). Rather than leave the user breathing into dead
-// air, an affirmation is spoken in that tail — one per cycle, in order. This is
-// what the live AI used to say between cycles before it was muted for this flow
-// (prompt.md's "Good. Feel your body softening. Let's do another." etc).
-// Indexed by cycle, wrapping if the plan ever runs more cycles than there are
-// clips.
-const AFFIRMATION_CLIPS: ClipName[] = ["affirm1", "affirm2", "affirm3"];
+// Quiet beat after the affirmation before the next inhale's cue, so the line
+// lands as its own thought instead of running straight into "Breathe in". The
+// gap step is then snapped UP to a whole pulse, keeping every later cue on the
+// same grid the clips were assembled on.
+const AFFIRMATION_PAD_MS = 600;
 
-// Quiet beat between marin's last exhale count and the affirmation, so it lands
-// as a separate, gentle thought rather than running on from "...eight".
-const AFFIRMATION_GAP_MS = 800;
+/** Fisher-Yates copy — never mutates the caller's array (AFFIRMATION_POOL). */
+function shuffle<T>(items: readonly T[]): T[] {
+  const out = items.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out;
+}
 
 interface ClipData {
   /**
@@ -166,17 +186,15 @@ interface Step {
   phase: BreathingPhase | null;
   /** Clip played at the start of the step (null = silence). */
   clip: ClipName | null;
-  ms: number;
   /**
-   * Optional SECOND clip played partway through the step, at `tailAtMs`. Used to
-   * speak an affirmation inside the exhale's stretched silent tail without
-   * touching the orb: the phase and its duration are unchanged, so the orb keeps
-   * contracting smoothly through it (emitting a second phase would restart the
-   * tween and visibly jump).
+   * Cut the previous phase's audio BEFORE this step's `clip` is played, and
+   * WAIT for the cut to land, so the cue starts in real silence. Used by the
+   * hold, which must be quiet apart from its own one-word cue. Every other
+   * step retires the previous stream without waiting (see playClip) — the
+   * wait is a native round-trip, and on the critical path it delays the cue.
    */
-  tailClip?: ClipName | null;
-  /** Offset into the step at which `tailClip` starts. Set at measure time. */
-  tailAtMs?: number;
+  cutPreviousAudio?: boolean;
+  ms: number;
 }
 
 export interface BreathingControllerCallbacks {
@@ -189,9 +207,6 @@ export interface BreathingControllerCallbacks {
 class BreathingController {
   private clips: Partial<Record<ClipName, ClipData>> = {};
   private timer: ReturnType<typeof setTimeout> | null = null;
-  // Separate timer for a step's mid-step affirmation clip (Step.tailClip).
-  // Cancelled on every teardown path so a stopped program can't speak.
-  private tailTimer: ReturnType<typeof setTimeout> | null = null;
   private steps: Step[] = [];
   private stepIndex = 0;
   private running = false;
@@ -215,22 +230,44 @@ class BreathingController {
    */
   private buildSteps(plan: BreathingPlan): Step[] {
     const steps: Step[] = [];
+    // One shuffle per program, so a session never repeats an affirmation until
+    // the pool is exhausted (it wraps only if cycles > pool size).
+    const shuffled = shuffle(AFFIRMATION_POOL);
     // Silent settling beat — same "ready" phase as the next step, so the orb
     // simply holds small and still; no clip, nothing said. See preRollMs.
     if (plan.preRollMs > 0) {
       steps.push({ phase: "ready", clip: null, ms: plan.preRollMs });
     }
     steps.push({ phase: "ready", clip: "ready", ms: plan.readyMs });
-    for (let i = 0; i < plan.cycles; i++) {
-      steps.push({ phase: "inhale", clip: "inhale", ms: plan.inhaleMs });
-      steps.push({ phase: "hold", clip: "hold", ms: plan.holdMs });
+    for (let cycle = 0; cycle < plan.cycles; cycle++) {
+      steps.push({
+        phase: "inhale",
+        clip: "inhale",
+        ms: plan.inhaleMs,
+      });
+      // The hold speaks its cue ("Hold") and NOTHING else. Everything the
+      // inhale was playing is force-stopped first, so the word lands in
+      // silence rather than over a tail, and the remaining ~5.5s of the hold
+      // stays quiet. (The inhale's ambient bed is stopped in parallel by
+      // SamsaraVoiceInput, which drives the beds off breathingPhase.)
+      steps.push({
+        phase: "hold",
+        clip: "hold",
+        cutPreviousAudio: true,
+        ms: plan.holdMs,
+      });
       steps.push({
         phase: "exhale",
         clip: "exhale",
         ms: plan.exhaleMs,
-        // Affirmation spoken in this exhale's silent tail (tailAtMs is filled in
-        // by applyMeasuredDurations, which knows the real clip length).
-        tailClip: AFFIRMATION_CLIPS[i % AFFIRMATION_CLIPS.length],
+      });
+      // Still gap: orb pinned small (lungs empty) while a random affirmation
+      // speaks. `ms` is a placeholder — applyMeasuredDurations sizes it to the
+      // chosen clip once its real length is known.
+      steps.push({
+        phase: "holdEmpty",
+        clip: shuffled[cycle % shuffled.length],
+        ms: AFFIRMATION_PAD_MS,
       });
     }
     // End: emit null (orb → ambient) while the "let's ground you now" clip
@@ -322,24 +359,34 @@ class BreathingController {
 
   /** Play a clip from its start. Best-effort; never throws. Routes to the
    *  loudspeaker via the live AI's AVAudioEngine (`.videoChat` session). */
-  private async playClip(name: ClipName): Promise<void> {
+  private async playClip(name: ClipName, cutPrevious = false): Promise<void> {
     const clip = this.clips[name];
+    const gen = this.generation;
+    // Retire the previous phase's stream BEFORE claiming a new turnId, so the
+    // teardown can never null out the stream we are about to start.
+    //
+    // The clear is turn-SCOPED, so it cannot touch the clip we are about to
+    // queue — which is why it is safe to fire without awaiting. Awaiting it is
+    // a native round-trip on the critical path, and it made every cue start
+    // measurably after its phase (the clock is already armed, so the audio just
+    // arrives late against the orb). Only the hold, which wants real silence
+    // for its cue, pays for the wait.
+    const previousTurnId = this.currentTurnId;
+    this.currentTurnId = null;
+    if (previousTurnId) {
+      const cleared = ExpoPlayAudioStream.clearSoundQueueByTurnId(
+        previousTurnId,
+      ).catch(() => {});
+      if (cutPrevious) await cleared;
+    }
     if (!clip) return;
+    // A stop ran (or the program moved on) while the teardown was in flight.
+    if (gen !== this.generation) return;
     // One turnId per clip — each cue is its own utterance, and the chunks below
     // queue under it in order (see BREATHING_TURN_PREFIX).
     const turnId = `${BREATHING_TURN_PREFIX}-${name}-${++this.turnSeq}`;
-    const previousTurnId = this.currentTurnId;
     this.currentTurnId = turnId;
-    const gen = this.generation;
     try {
-      // Retire the previous phase's stream. Clips are scheduled never to
-      // overlap, so this is just belt-and-braces against a long clip running
-      // past its measured duration.
-      if (previousTurnId) {
-        await ExpoPlayAudioStream.clearSoundQueueByTurnId(previousTurnId).catch(
-          () => {},
-        );
-      }
       // Already platform-converted at preload (see ClipData.payloadBase64), so
       // there is no CPU work on the clock here — just the native calls.
       // Enqueue in stream-sized chunks (see PCM_CHUNK_BYTES).
@@ -359,6 +406,27 @@ class BreathingController {
     }
   }
 
+  /**
+   * TEARDOWN only: retire the in-flight clip's stream and stop the engine.
+   * Best-effort — never throws.
+   *
+   * Deliberately NOT used between phases. `stopSound()` is global and tears the
+   * engine down, so the next `playSound` has to bring it back up — a cost paid
+   * in exactly the place it hurts most, the start of the next cue. Mid-program,
+   * a turn-scoped `clearSoundQueueByTurnId` does everything we need (see
+   * playClip); the global stop belongs only at finish()/stop(), where nothing
+   * is meant to play again.
+   */
+  private async stopPlayback(): Promise<void> {
+    if (this.currentTurnId) {
+      await ExpoPlayAudioStream.clearSoundQueueByTurnId(
+        this.currentTurnId,
+      ).catch(() => {});
+      this.currentTurnId = null;
+    }
+    await ExpoPlayAudioStream.stopSound().catch(() => {});
+  }
+
   /** Advance to the next step: emit phase, play clip, schedule the following step. */
   private tick = () => {
     if (!this.running) return;
@@ -372,30 +440,19 @@ class BreathingController {
       console.log(
         `[Breathing] tick phase=${step.phase ?? "ambient"} ms=${step.ms} clip=${step.clip ?? "—"}`,
       );
-    this.callbacks?.onPhase(step.phase, step.ms);
     // Arm the next step's timer BEFORE kicking off playback, so nothing done on
     // the way to the speaker can push the clock late.
     this.timer = setTimeout(this.tick, step.ms);
-    if (step.clip) this.playClip(step.clip);
-    // Affirmation partway through the step (the exhale's silent tail).
-    if (step.tailClip && step.tailAtMs != null) {
-      const tailClip = step.tailClip;
-      this.tailTimer = setTimeout(() => {
-        this.tailTimer = null;
-        if (!this.running) return;
-        if (__DEV__) console.log(`[Breathing] affirmation ${tailClip}`);
-        this.playClip(tailClip);
-      }, step.tailAtMs);
-    }
+    if (step.clip) this.playClip(step.clip, step.cutPreviousAudio === true);
+    else if (step.cutPreviousAudio) void this.stopPlayback();
+    // The cue is spoken AS the breath begins — "Breathe in" and the orb's
+    // expansion start together, so the phase length IS the breath length.
+    this.callbacks?.onPhase(step.phase, step.ms);
   };
 
   private finish() {
     this.running = false;
     this.timer = null;
-    if (this.tailTimer) {
-      clearTimeout(this.tailTimer);
-      this.tailTimer = null;
-    }
     this.steps = [];
     this.stepIndex = 0;
     const cb = this.callbacks;
@@ -404,13 +461,7 @@ class BreathingController {
     // clips so the next start re-reads fresh. Clips are just base64 strings —
     // no native resources to unload, but stop the engine's playback.
     this.generation++;
-    if (this.currentTurnId) {
-      ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentTurnId).catch(
-        () => {},
-      );
-      this.currentTurnId = null;
-    }
-    ExpoPlayAudioStream.stopSound().catch(() => {});
+    void this.stopPlayback();
     this.clips = {};
     cb?.onComplete();
   }
@@ -425,10 +476,6 @@ class BreathingController {
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
-    }
-    if (this.tailTimer) {
-      clearTimeout(this.tailTimer);
-      this.tailTimer = null;
     }
     this.steps = [];
     this.stepIndex = 0;
@@ -470,38 +517,35 @@ class BreathingController {
   /**
    * Write each loaded clip's parsed `durationMs` onto the matching step's `ms`,
    * so the orb expands/holds/contracts in lockstep with marin's actual pacing.
-   * Best-effort: clips that failed to load keep their plan-derived fallback `ms`.
-   * Then stretch the exhale phase so the orb contracts much slower (keeps
-   * shrinking past marin's last count; the exhale ambient bed fills the tail).
+   * Best-effort: clips that failed to load keep their plan-derived fallback `ms`,
+   * which is set to the real clip length so a load failure degrades to the same
+   * pacing rather than the old, slower one.
    */
   private applyMeasuredDurations(): void {
     for (const step of this.steps) {
       if (!step.clip) continue;
+      // A breath phase's length is prescribed by the plan; its clip is only a
+      // cue and must not shrink the breath to ~1s.
+      if (step.phase && BREATH_PHASES.has(step.phase)) {
+        // The cue must comfortably fit inside the breath, or it will still be
+        // speaking when the next phase's cue fires and clears its stream.
+        const cue = this.clips[step.clip];
+        if (__DEV__ && cue && cue.durationMs > step.ms) {
+          console.warn(
+            `[Breathing] cue "${step.clip}" (${Math.round(cue.durationMs)}ms) is ` +
+              `longer than its ${step.ms}ms ${step.phase} phase — shorten the ` +
+              `line in scripts/render-breathing-audio.mjs or lengthen the phase.`,
+          );
+        }
+        continue;
+      }
       const clip = this.clips[step.clip];
       if (clip && Number.isFinite(clip.durationMs) && clip.durationMs > 0) {
-        step.ms = Math.round(clip.durationMs);
-      }
-    }
-    for (const step of this.steps) {
-      if (step.phase !== "exhale") continue;
-      // step.ms is still the MEASURED voice length here — that's the offset the
-      // affirmation needs, so capture it before stretching.
-      const voiceMs = step.ms;
-      const stretched = voiceMs * EXHALE_STRETCH;
-      // Snap up to a whole pulse so the next inhale's cue lands on the beat.
-      step.ms = Math.ceil(stretched / PULSE_MS) * PULSE_MS;
-      if (!step.tailClip) continue;
-      step.tailAtMs = voiceMs + AFFIRMATION_GAP_MS;
-      // The next phase's clip clears this one's stream, so an affirmation that
-      // overran the step would be cut off mid-word. Warn loudly rather than
-      // silently truncate — the fix is a shorter clip or a larger stretch.
-      const affirm = this.clips[step.tailClip];
-      if (__DEV__ && affirm && step.tailAtMs + affirm.durationMs > step.ms) {
-        console.warn(
-          `[Breathing] affirmation "${step.tailClip}" (${Math.round(
-            affirm.durationMs,
-          )}ms at +${step.tailAtMs}ms) overruns the ${step.ms}ms exhale step - it will be cut off`,
-        );
+        // Pure speech: the step lasts exactly as long as the line takes, plus a
+        // quiet beat after an affirmation so it lands as its own thought.
+        step.ms =
+          Math.round(clip.durationMs) +
+          (step.phase === "holdEmpty" ? AFFIRMATION_PAD_MS : 0);
       }
     }
   }
@@ -514,20 +558,10 @@ class BreathingController {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    if (this.tailTimer) {
-      clearTimeout(this.tailTimer);
-      this.tailTimer = null;
-    }
     this.steps = [];
     this.stepIndex = 0;
     this.callbacks = null;
-    if (this.currentTurnId) {
-      ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentTurnId).catch(
-        () => {},
-      );
-      this.currentTurnId = null;
-    }
-    ExpoPlayAudioStream.stopSound().catch(() => {});
+    void this.stopPlayback();
     this.clips = {};
   }
 

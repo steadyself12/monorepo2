@@ -17,7 +17,7 @@ import {
 } from "./types";
 import {
   breathingController,
-  DEFAULT_478_PLAN,
+  DEFAULT_BREATHING_PLAN,
 } from "./breathingController";
 import {
   fillSamsaraPrompt,
@@ -118,11 +118,14 @@ const BREATHING_READY_PROMPT_RE = /\bare you ready\b/i;
 // grounding block with the verbatim line "Let's release some tension from your
 // body."; the first PMR instruction ("Raise your shoulders up to your ears") is
 // matched too, in case she runs the two together and the transition line is
-// paraphrased. TEST variant only — it moves the session phase to "body", which
-// is what takes the microphone away for PMR (the user follows PMR, they don't
-// answer it). See SessionPhase.
+// paraphrased, and "you're grounded" (the verbatim line immediately before it)
+// as a second chance if she rewords the transition entirely. TEST variant only.
+//
+// This does two things: it moves the session phase to "body" for the on-screen
+// indicator, and it ARMS the Phase 3 kick-off injection (see startBodyPhase) —
+// without which PMR simply never happens. See SessionPhase.
 const PMR_HANDOFF_RE =
-  /\b(?:release\s+(?:some\s+)?tension|shoulders\s+up\s+to\s+your\s+ears)\b/i;
+  /\b(?:release\s+(?:some\s+)?tension|shoulders\s+up\s+to\s+your\s+ears|you(?:'|’)?re\s+grounded)\b/i;
 
 // The user's confirmation to "Are you ready?" — a yes-like reply, matched
 // against the USER transcript only while awaitingReadyConfirmation.
@@ -147,6 +150,9 @@ class SamsaraRealtimeService {
   // Coarse session phase for the TEST variant's on-screen indicator.
   private sessionPhase: SessionPhase = "breathe";
   private onSessionPhaseChange: SessionPhaseCallback | null = null;
+  // Armed when the grounding->PMR hand-off line is heard mid-stream; consumed on
+  // the next response.done to kick Phase 3 off. See startBodyPhase.
+  private pendingBodyHandoff = false;
   // prompt.md's raw template text, loaded once in connect() BEFORE the socket
   // opens so configureSession() (which runs synchronously inside the
   // "session.created" handler) can use it without awaiting. null = the read
@@ -193,7 +199,6 @@ class SamsaraRealtimeService {
   private hasReachedCognitivePhase = false;
   private cognitivePhaseStartTime: number = 0;
   private hasExtendedSession = false;
-  private aiIsAlreadyClosing = false;
 
   // Minimum time for cognitive phase (60 seconds)
   private static readonly MIN_COGNITIVE_PHASE_MS = 60000;
@@ -210,21 +215,14 @@ class SamsaraRealtimeService {
     "tell me what's happening",
   ];
 
-  // Phrases that indicate AI is already saying goodbye (don't double-close)
-  private static readonly CLOSING_INDICATORS = [
-    "take care",
-    "glad we could talk",
-    "glad we could spend",
-    "thank you for being here",
-    "thank you for sharing",
-    "i'm always here",
-    "always here when you need",
-    "return anytime",
-    "come back anytime",
-    "until next time",
-    "goodbye",
-    "bye for now",
-  ];
+  // There used to be a CLOSING_INDICATORS list here: if Samsara said anything
+  // goodbye-shaped ("take care", "thank you for sharing", ...) the session was
+  // completed 8 seconds later, so the app would not talk over her farewell.
+  // Now there IS no farewell — she is told never to sign off (see
+  // endSessionSilently) — and matching those phrases became actively harmful,
+  // because "take care" and "thank you for sharing" are ordinary warm lines in
+  // the reframe phase and would have ended the session early. The session now
+  // ends on the clock, on the user leaving, or on crisis detection. Nothing else.
 
   // Audio recording (iOS - expo-av)
   private recording: Audio.Recording | null = null;
@@ -242,6 +240,14 @@ class SamsaraRealtimeService {
   // is never interrupted.
   private static readonly SILENCE_NUDGE_MS = 22000;
   private static readonly MAX_CONSECUTIVE_SILENCE_NUDGES = 2;
+  // TEST variant's post-tap greeting (see speakGreetingThenBreathe). How long
+  // to wait for the model to START speaking the line before giving up and
+  // beginning the breathing anyway — a tap must never end in a dead screen.
+  private static readonly GREETING_START_TIMEOUT_MS = 5000;
+  // Ceiling on the greeting's playback. The line is two sentences said slowly
+  // with ~1s pauses (~10s), so this leaves generous headroom; it is only a
+  // backstop against a stuck `isPlayingAudio` flag.
+  private static readonly GREETING_MAX_SPEECH_MS = 25000;
   private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
   private lastFileSize = 0;
   private actualSampleRate = 24000; // Will be read from WAV header
@@ -285,6 +291,11 @@ class SamsaraRealtimeService {
   private breathingPattern: BreathingPattern = "4-7-8";
   private breathingArmedPattern: BreathingPattern | null = null;
   private awaitingReadyConfirmation = false;
+  // TEST variant: the user tapped "Let's regulate together" and Samsara is
+  // speaking the one-line greeting that precedes the breathing. The
+  // deterministic program starts the moment that line has finished PLAYING —
+  // see startBreathingNow / startBreathingAfterGreeting.
+  private pendingBreathingGreeting = false;
 
   // The signed-in user's display name, used to personalize the greeting.
   // Set via setUserName() before connect() so the opening greeting can use it.
@@ -433,11 +444,103 @@ class SamsaraRealtimeService {
   startBreathingNow() {
     if (!this.isConnected) return;
     if (this.breathingActive) return;
+    // Already greeting from an earlier tap — don't stack a second line.
+    if (this.pendingBreathingGreeting) return;
     this.breathingArmedPattern = this.breathingArmedPattern ?? "4-7-8";
     this.awaitingReadyConfirmation = true;
     if (__DEV__)
       console.log("[RealtimeVoice] User tapped to begin breathing");
+    // TEST variant: Samsara says the opening line first ("Hey... {name}... I am
+    // here with you. We will start with a simple breathing practice...") and the
+    // breathing follows the instant it is done. The tap is what triggers it —
+    // nothing is spoken before the user commits.
+    if (this.variant === "test") {
+      this.speakGreetingThenBreathe();
+      return;
+    }
     this.handleReadyConfirmation();
+  }
+
+  /**
+   * TEST variant only: ask the live model for the greeting line, then hand off
+   * to the deterministic breathing program once it has finished playing. The
+   * line is spoken by the LIVE model (not a pre-rendered clip) because it says
+   * the user's name, which cannot be baked into a bundled WAV.
+   */
+  private speakGreetingThenBreathe() {
+    const name = this.userName; // first name only (see setUserName)
+    const namePart = name ? `${name}... ` : "";
+    const line = `Hey... ${namePart}I am here with you. We will start with a simple breathing practice, and then move on to some grounding and relaxation and reframing.`;
+    this.pendingBreathingGreeting = true;
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              `The user just tapped the button to begin. Say ONLY this line, softly, very close to exactly as written, and then STOP:\n\n"${line}"\n\n` +
+              'PACING: a soft, gentle "Hey", then a ~1 second pause, then their name, then continue gently through the rest. Each "..." marks a ~1 second pause. ' +
+              "Say NOTHING else: do not add anything after it, do not ask a question of any kind, and do not count or begin the breathing yourself. " +
+              "The app starts the breathing the moment you finish this line, using its own recorded voice, and you are muted for all of it.",
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
+    void this.startBreathingAfterGreeting();
+  }
+
+  /**
+   * Wait for the greeting line to finish PLAYING, then start the deterministic
+   * program. Playback, not generation, is what we wait on: handleReadyConfirmation
+   * opens with a global `stopSound()`, so starting at "response.done" would cut
+   * the line off mid-word while its audio was still draining.
+   *
+   * Both waits are bounded, and the breathing starts either way — a slow or
+   * dropped response delays the program, it never strands the user on a dead
+   * screen after they have already tapped.
+   */
+  private async startBreathingAfterGreeting(): Promise<void> {
+    const startedSpeaking = await this.waitFor(
+      () => this.isPlayingAudio,
+      SamsaraRealtimeService.GREETING_START_TIMEOUT_MS,
+    );
+    if (startedSpeaking) {
+      await this.waitFor(
+        () => !this.isPlayingAudio,
+        SamsaraRealtimeService.GREETING_MAX_SPEECH_MS,
+      );
+      // Small buffer so the last syllable is fully out of the speaker before
+      // the hand-off's stopSound() lands on it.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    // A disconnect, session end or hard cutoff landed while we waited.
+    if (!this.pendingBreathingGreeting || !this.isConnected) return;
+    this.pendingBreathingGreeting = false;
+    if (__DEV__)
+      console.log("[RealtimeVoice] Greeting done - starting breathing");
+    this.handleReadyConfirmation();
+  }
+
+  /**
+   * Poll `predicate` every 100ms until it is true, giving up after `timeoutMs`.
+   * Returns whether it became true. Bails early if the session goes away.
+   */
+  private async waitFor(
+    predicate: () => boolean,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    let waited = 0;
+    while (waited < timeoutMs) {
+      if (predicate()) return true;
+      if (!this.isConnected || !this.pendingBreathingGreeting) return false;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      waited += 100;
+    }
+    return predicate();
   }
 
   /**
@@ -459,9 +562,11 @@ class SamsaraRealtimeService {
     this.deterministicBreathing = false;
     this.breathingArmedPattern = null;
     this.awaitingReadyConfirmation = false;
+    this.pendingBreathingGreeting = false;
     // Every session starts in Phase 1. Emitted (not just assigned) so a
     // re-connect resets the indicator.
     this.sessionPhase = "breathe";
+    this.pendingBodyHandoff = false;
     this.onSessionPhaseChange?.("breathe");
 
     try {
@@ -585,9 +690,6 @@ class SamsaraRealtimeService {
 
             // Check if we've reached cognitive restructuring phase
             this.checkForCognitivePhase(msg.transcript);
-
-            // Check if AI is already saying goodbye (to avoid double closing)
-            this.checkForClosingPhrase(msg.transcript);
           }
           this.currentAssistantText = "";
           break;
@@ -633,9 +735,16 @@ class SamsaraRealtimeService {
 
         case "response.done":
           this.hasActiveResponse = false;
-          // Samsara just finished a turn, so from here we are WAITING on the
-          // user. Arm the dead-air guard (see scheduleSilenceNudge).
-          this.scheduleSilenceNudge();
+          if (this.pendingBodyHandoff && !this.isSessionEnding) {
+            // She just finished the grounding->PMR hand-off line. Phase 3 is
+            // driven, not waited for: kick it off instead of arming the dead-air
+            // guard (there is nothing for the user to answer yet).
+            this.startBodyPhase();
+          } else {
+            // Samsara just finished a turn, so from here we are WAITING on the
+            // user. Arm the dead-air guard (see scheduleSilenceNudge).
+            this.scheduleSilenceNudge();
+          }
           // Check if session should end
           if (this.isSessionEnding) {
             this.completeSession();
@@ -754,17 +863,17 @@ class SamsaraRealtimeService {
 
 VOICE: A warm, gentle woman. Speak VERY softly, slowly and kindly — a caring, tender presence beside the user. Never flat, clipped or robotic. Never repeat a phrase you have already used this session.
 
-PHASE 1 — BREATHE: Your opening line, said softly and then followed by SILENCE: "Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing." Begin with a soft "Hey", pause ~1 second, then the name, then continue. Say nothing after that line and ask NO question — no "Are you ready?", no choice between talking and breathing, nothing about how they feel. Do NOT count or begin breathing yourself — the user has no microphone on this screen; they tap a button and the app runs the breathing while you stay MUTED. You will be told when it has finished.
+PHASE 1 — BREATHE: Say NOTHING until the app asks you to speak — the user taps a button first (they have no microphone here). When asked, your ENTIRE turn is this one line: "Hey... ${namePart}I am here with you. We will start with a simple breathing practice, and then move on to some grounding and relaxation and reframing." — a soft "Hey", a ~1 second pause, then the name, then continue gently through the rest. Then STOP: nothing after it, and no question of any kind (no "Are you ready?", no talk-or-breathe choice, nothing about how they feel). Do NOT count or begin the breathing yourself — the app runs the whole program with its own recorded voice the moment you finish that line, and you stay MUTED for all of it. You will be told when it has finished.
 
 FROM PHASE 2 ONWARDS: speak even more softly and slowly than in Phase 1, and ask ONE question per turn — ask it, then STOP and end your turn and wait in silence for their reply. You cannot pause mid-sentence to listen, so ending the turn IS how you listen. Never run several steps together and never answer your own question.
 
-PHASE 2 — GROUNDING: Then guide 5-4-3-2 ("Look around. Tell me 5 things you can see." → then TEXTURE → 3 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste). The TEXTURE step replaces "4 things you can touch" and is built from THEIR answer: take the objects they just said they could see and ask what each one feels like, one at a time, by name ("Reach out and put your hand on that mug. What's the texture of it?"). Aim for about four, use their objects only, pick ones they can actually reach, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). Never answer with a bare "Good." — say one short warm line about something they actually named ("Your dog, right there with you.") before the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — tell them where they are up to and help them find the rest ("That's three. Two more — what else is in front of you?"), at most twice, then let it go kindly.
+PHASE 2 — GROUNDING: Then guide grounding ("Look around. Tell me 5 things you can see." → then TEXTURE → 2 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste). The TEXTURE step replaces "4 things you can touch" and is built from THEIR answer: take the objects they just said they could see and ask what each one feels like, one at a time, by name ("Reach out and put your hand on that mug. What's the texture of it?"). Ask about TWO objects only and then move on, use their objects only, pick ones they can actually reach, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). Never answer with a bare "Good." — say one short warm line about something they actually named ("Your dog, right there with you.") before the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — tell them where they are up to and help them find the rest ("That's three. Two more — what else is in front of you?"), at most twice, then let it go kindly.
 
-PHASE 3 — BODY: Brief progressive muscle relaxation (shoulders, fists, legs — tense, hold, release), guided slowly with calming phrases between muscle groups.
+PHASE 3 — BODY: Progressive muscle relaxation, run EXACTLY like Phase 2 — ONE muscle group per turn, then stop and wait. Shoulders first ("Raise your shoulders up to your ears... hold... two... three... now let them drop."), then gentle fists, then legs pressed into the floor; each said slowly at the speed of a real three-second hold, followed by one short calming line and ONE gentle open question about what they just felt there, then silence. Never run two muscle groups together, and never ask a yes/no "did you do it?". After they answer the third, ask "How does your body feel now?", wait, and respond to what they said before moving on.
 
 PHASE 4 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on — still one per turn, then wait.
 
-Keep chatting supportively until the system says "[SYSTEM: wrap up]", and only say goodbye after that.
+Keep chatting supportively for as long as the session lasts. NEVER say goodbye and never announce that you are wrapping up — there is no closing message in this session: no "thank you for being with me", no "take care", no "be kind to yourself". The app ends the session on its own.
 
 SAFETY: If the user mentions self-harm or suicide, stop the exercises and say warmly: "I'm really sorry you're feeling this way. You don't have to face this alone. Please reach out to Lifeline at 13 11 14 — they're there 24 hours a day. You deserve support. You are not alone. Please contact emergency services right away if you're in immediate danger." Then stop speaking.`;
   }
@@ -793,7 +902,7 @@ IF THEY CHOOSE TO BREATHE: agree warmly in your own fresh words, tell them you w
 
 AFTER BREATHING: continue into 5-4-3-2 grounding ("Look around. Tell me 5 things you can see." → then ask what the things THEY just named feel like, one at a time by name, aiming for about four textures → 3 you can hear → 2 you can smell, ending there — there is NO taste step and no "4 things you can touch"), then brief progressive muscle relaxation, then cognitive restructuring: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Ask a question after every exercise.
 
-Keep chatting supportively until the system says "[SYSTEM: wrap up]", and only say goodbye after that.
+Keep chatting supportively for as long as the session lasts. NEVER say goodbye and never announce that you are wrapping up — there is no closing message in this session: no "thank you for being with me", no "take care", no "be kind to yourself". The app ends the session on its own.
 
 SAFETY: If the user mentions self-harm or suicide, stop the exercises and say warmly: "I'm really sorry you're feeling this way. You don't have to face this alone. Please reach out to Lifeline at 13 11 14 — they're there 24 hours a day. You deserve support. You are not alone. Please contact emergency services right away if you're in immediate danger." Then stop speaking.`;
   }
@@ -920,32 +1029,24 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
             clearTimeout(this.sessionTimer);
           }
 
-          // Reschedule wrap-up for 60 seconds later
-          this.wrapUpTimer = setTimeout(() => {
-            if (this.isConnected && !this.isSessionEnding) {
-              if (__DEV__)
-                console.log(
-                  "[RealtimeVoice] Extended session ending soon - notifying AI",
-                );
-              this.promptSessionWrapUp();
-            }
-          }, 60000); // 60 seconds from now
-
-          // Reschedule session end for 90 seconds later (60 + 30 for wrap-up)
+          // Reschedule session end for 90 seconds later. Nothing is scheduled
+          // for the 30 seconds before it any more: the session ends silently, so
+          // there is no wrap-up line to warn her about (see endSessionSilently).
           this.sessionTimer = setTimeout(() => {
             if (this.isConnected && !this.isSessionEnding) {
               if (__DEV__)
                 console.log("[RealtimeVoice] Extended session time complete");
               this.isSessionEnding = true;
-              this.promptSessionEnd();
+              this.endSessionSilently();
             }
           }, 90000); // 90 seconds from now
 
           return;
         }
-        if (__DEV__)
-          console.log("[RealtimeVoice] Session ending soon - notifying AI");
-        this.promptSessionWrapUp();
+        // Nothing is said at T-30 any more — the session ends silently, so
+        // there is no wrap-up to announce. The timer still runs because the
+        // extend decision above lives in it.
+        if (__DEV__) console.log("[RealtimeVoice] Session ending soon");
       }
     }, wrapUpTime);
 
@@ -954,7 +1055,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       if (this.isConnected && !this.isSessionEnding) {
         if (__DEV__) console.log("[RealtimeVoice] Session time complete");
         this.isSessionEnding = true;
-        this.promptSessionEnd();
+        this.endSessionSilently();
       }
     }, SESSION_DURATION_MS);
 
@@ -1033,94 +1134,45 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * Prompt AI to start wrapping up the session
+   * End the session WITHOUT a spoken closing.
+   *
+   * There is deliberately no goodbye any more — no "thank you for being with
+   * me", no "take care, be kind to yourself". The app used to ask the model for
+   * a 2-3 sentence farewell here (and to announce the wrap-up 30 seconds before
+   * that); both are gone. The session simply finishes on whatever she was
+   * already saying and hands over to aftercare.
+   *
+   * completeSession() waits for in-flight audio to finish playing, so a line
+   * she is mid-way through is not cut off — nothing NEW is requested.
    */
-  private promptSessionWrapUp() {
-    this.sendEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "system",
-        content: [
-          {
-            type: "input_text",
-            text: "[SYSTEM: The session will end in 30 seconds. Please gently let the user know you are wrapping up while continuing to be supportive.]",
-          },
-        ],
-      },
-    });
-  }
-
-  /**
-   * Prompt AI to end the session with a closing message
-   * Skips prompt if AI is already saying goodbye
-   */
-  private promptSessionEnd() {
-    // If AI is already closing, just wait for it to finish and complete
-    if (this.aiIsAlreadyClosing) {
-      if (__DEV__)
-        console.log(
-          "[RealtimeVoice] AI already closing - skipping extra prompt, completing after current audio",
-        );
-      // Wait for current audio to finish then complete
-      setTimeout(() => {
-        if (this.isConnected) {
-          this.completeSession();
-        }
-      }, 3000);
-      return;
-    }
-
+  private endSessionSilently() {
     if (__DEV__)
-      console.log("[RealtimeVoice] Prompting AI for closing message");
-
-    this.sendEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "system",
-        content: [
-          {
-            type: "input_text",
-            text: "[SYSTEM: wrap up] Say a brief, warm closing message NOW. Thank them for being here, remind them you're always here when they need you, and wish them well. Keep it to 2-3 sentences. This is your final message.",
-          },
-        ],
-      },
-    });
-
-    this.sendEvent({
-      type: "response.create",
-      // GA Realtime API rejects `response.modalities`; the session already
-      // sets output_modalities ["audio"] + voice, so a bare response.create
-      // uses those session defaults.
-    });
-
-    // Fallback: if AI doesn't respond within 15 seconds, force complete
-    setTimeout(() => {
-      if (this.isConnected && this.isSessionEnding) {
-        if (__DEV__)
-          console.log(
-            "[RealtimeVoice] Fallback timeout - forcing session complete",
-          );
-        this.completeSession();
-      }
-    }, 15000);
+      console.log("[RealtimeVoice] Ending session - no closing message");
+    void this.completeSession();
   }
 
   /**
-   * Prompt AI to greet the user
+   * Prompt AI to greet the user.
+   *
+   * TEST variant: nothing is said on connect. The session opens in silence and
+   * her greeting is triggered by the TAP instead (see speakGreetingThenBreathe),
+   * so the user never waits through a line before the button does anything.
+   * Sending no kickoff (and no response.create) is what keeps her silent here:
+   * the model only speaks when a response is requested.
    */
   private promptAIGreeting() {
+    if (this.variant === "test") {
+      if (__DEV__)
+        console.log("[RealtimeVoice] TEST variant - opening in silence");
+      return;
+    }
     const name = this.userName; // first name only (see setUserName)
 
     // NOTE: this kickoff message dictates the VERY FIRST line verbatim, so it
-    // OVERRIDES the session script. It must therefore be variant-aware — a test
-    // session given the live kickoff opens with "Would you like to talk, or
-    // breathe with me today?" no matter what promptTest.md says.
-    const text =
-      this.variant === "test"
-        ? this.testGreetingKickoff(name)
-        : this.liveGreetingKickoff(name);
+    // OVERRIDES the session script — hence it is used ONLY for the live
+    // session, whose opening IS a spoken greeting plus the talk-or-breathe
+    // choice.
+    const text = this.liveGreetingKickoff(name);
 
     this.sendEvent({
       type: "conversation.item.create",
@@ -1146,18 +1198,6 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       ? `Hey... ${name}... I am here for you.`
       : `Hey... I am here for you.`;
     return `The user just opened the app. Greet them softly and offer a choice, then STOP and wait for them to respond.\n\nFor the VERY FIRST line, say something very close to exactly this, in your own soft, calm voice:\n\n"${greetingLine} Would you like to talk, or breathe with me today?"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently into "I am here for you. Would you like to talk, or breathe with me today?" The "..." marks a ~1 second pause. Keep it to those two sentences. Do not start breathing until they choose to breathe.`;
-  }
-
-  /**
-   * TEST session's opening (Phase 1 — Breathe): greet, lay out the plan
-   * (breathing → grounding → reframing), then go SILENT — asking NOTHING.
-   * There is NO talk-or-breathe choice, and no microphone on this screen — the
-   * user taps "Let's regulate together" and the app runs the breathing itself.
-   */
-  private testGreetingKickoff(name: string | null): string {
-    const namePart = name ? `${name}... ` : "";
-    const line = `Hey... ${namePart}I am here with you... We will start with a simple breathing practice, and then move on to some grounding and reframing.`;
-    return `The user just opened the app. Say ONLY the opening line below, then STOP and stay completely silent.\n\nSay this, in your own soft, calm voice, very close to exactly as written:\n\n"${line}"\n\nPACING (important): begin with a soft, gentle "Hey" — then PAUSE for about 1 second — then say their name — then continue gently through the rest. Each "..." marks a ~1 second pause.\n\nCRITICAL: end on "...grounding and reframing." and then SAY NOTHING MORE. Ask NO question at all — do NOT ask "Are you ready?", do NOT ask whether they want to talk or breathe, and do NOT ask how they feel or what is wrong. Do NOT start counting or begin the breathing yourself. Do NOT add anything after the line or fill the silence — the user cannot reply by voice on this screen; they tap a button, and the app performs the breathing. Just wait.`;
   }
 
   // ============================================
@@ -2058,7 +2098,61 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     if (!this.currentAssistantText) return;
     if (PMR_HANDOFF_RE.test(this.currentAssistantText)) {
       this.setSessionPhase("body");
+      // Arm the Phase 3 kick-off for when this turn ends (see startBodyPhase).
+      this.pendingBodyHandoff = true;
     }
+  }
+
+  /**
+   * Kick Phase 3 (PMR) off the same way Phase 2 is kicked off — with an explicit
+   * system message and a response.create.
+   *
+   * WHY THIS EXISTS. Phase 3 was the one phase with no injection of its own, and
+   * it did not run at all. continueAfterBreathing leaves a STANDING rule in the
+   * conversation: "every turn is ONE question or ONE short reflection, then
+   * silence... never move on until the user has answered." PMR is a sequence of
+   * INSTRUCTIONS, not questions, so that rule quietly forbids it: Samsara said
+   * the hand-off line ("Let's release some tension from your body."), ended her
+   * turn as instructed, and waited for an answer to a question she never asked.
+   * The dead-air nudge then fired — and it says "do NOT skip ahead to another
+   * exercise", pinning her there — so the body work was skipped entirely and the
+   * session drifted into Phase 4.
+   *
+   * The fix is symmetry, which is also what makes it feel like grounding: the
+   * message below re-states the turn contract in PMR's terms (one muscle group
+   * per turn, ending on a question the user CAN answer), so "one question per
+   * turn" and "run the body exercise" stop contradicting each other.
+   *
+   * Fired on response.done rather than at cue-detection time because the cue is
+   * detected mid-stream: the model is still speaking the hand-off line, and a
+   * response.create while a response is in flight is rejected.
+   */
+  private startBodyPhase() {
+    this.pendingBodyHandoff = false;
+    if (!this.isConnected || !this.ws) return;
+    if (this.isSessionEnding || this.isEmergencyEnding) return;
+    if (__DEV__)
+      console.log("[RealtimeVoice] Grounding complete - starting PMR (Phase 3)");
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "[SYSTEM: grounding complete] You have just said the hand-off line, so do NOT repeat it. Begin the body exercise NOW — do not wait for the user to say anything first, and do not move on to what is on their mind yet. " +
+              'Say ONLY the first muscle group: "Raise your shoulders up to your ears... hold... two... three... now let them drop." — said slowly, at the speed of a real three-second hold — then one short calming line, then ONE gentle open question about what they just felt in their shoulders. ' +
+              "If you already gave the shoulders instruction in the turn you just finished, do NOT repeat it — pick up at the next muscle group instead. " +
+              "Then STOP and end your turn and WAIT for their answer; they hold a button to speak, so a few seconds of silence is correct. " +
+              "The one-question-per-turn rule still holds and it applies here too: after they answer, say one short line about the word THEY used, then the NEXT single muscle group (gentle fists, then legs pressed into the floor) the same way — instruction, calming line, one question, silence. Never run two muscle groups together in one turn. " +
+              'After the third group has been answered, ask "How does your body feel now?", wait for their answer, respond to it, and only then move into what is on their mind.',
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
   }
 
   /**
@@ -2113,7 +2207,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         // Forget ours so it is genuinely re-applied at the hand-off back.
         this.appliedSoundConfig = null;
 
-        await breathingController.start(DEFAULT_478_PLAN, {
+        await breathingController.start(DEFAULT_BREATHING_PLAN, {
           onPhase: (phase, durationMs) => {
             // phase === null is the end step (orb → ambient) while the "let's
             // ground you now" clip plays; breathingActive stays true until
@@ -2166,8 +2260,9 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    * MAX_CONSECUTIVE_SILENCE_NUDGES so a user who has genuinely put the phone
    * down isn't nagged in a loop; the count resets the moment they speak.
    *
-   * Not armed during "breathe": Phase 1's silence after "Are you ready?" is
-   * required by the script (the user answers by TAPPING, not by voice).
+   * Not armed during "breathe": Phase 1 is silent by design — the TEST session
+   * says nothing there and the user answers by TAPPING, not by voice — so there
+   * is no dead air to rescue.
    */
   private scheduleSilenceNudge() {
     this.clearSilenceNudge();
@@ -2271,6 +2366,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     this.deterministicBreathing = false;
     this.breathingArmedPattern = null;
     this.awaitingReadyConfirmation = false;
+    this.pendingBreathingGreeting = false;
     if (wasActive) this.onBreathingActiveChange?.(false);
   }
 
@@ -2336,46 +2432,6 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       this.hasReachedCognitivePhase = true;
       this.cognitivePhaseStartTime = Date.now();
       this.setSessionPhase("reframe");
-    }
-  }
-
-  /**
-   * Check if AI is already saying a closing/goodbye message
-   * If detected, mark session as ending and complete after audio finishes
-   */
-  private checkForClosingPhrase(transcript: string) {
-    const lowerTranscript = transcript.toLowerCase();
-
-    const hasClosingPhrase = SamsaraRealtimeService.CLOSING_INDICATORS.some(
-      (phrase) => lowerTranscript.includes(phrase),
-    );
-
-    if (hasClosingPhrase && !this.aiIsAlreadyClosing) {
-      if (__DEV__)
-        console.log(
-          "[RealtimeVoice] AI is already closing - will complete session after audio",
-        );
-      this.aiIsAlreadyClosing = true;
-      this.isSessionEnding = true;
-
-      // Cancel any pending timers - AI is already saying goodbye
-      if (this.sessionTimer) {
-        clearTimeout(this.sessionTimer);
-        this.sessionTimer = null;
-      }
-      if (this.wrapUpTimer) {
-        clearTimeout(this.wrapUpTimer);
-        this.wrapUpTimer = null;
-      }
-
-      // Complete session after current audio finishes (give it 8 seconds max)
-      setTimeout(() => {
-        if (this.isConnected && !this.isSessionCompleting) {
-          if (__DEV__)
-            console.log("[RealtimeVoice] Completing session after AI closing message");
-          this.completeSession();
-        }
-      }, 8000);
     }
   }
 
@@ -2560,7 +2616,6 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     this.cognitivePhaseStartTime = 0;
     this.hasExtendedSession = false;
     this.isSessionCompleting = false;
-    this.aiIsAlreadyClosing = false;
 
     this.onStatusChange?.(SessionStatus.IDLE);
     this.onSpeakingChange?.(false);
@@ -2683,11 +2738,12 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * End session early (user-initiated)
+   * End session early (user-initiated). No goodbye is requested — see
+   * endSessionSilently.
    */
   async endSession() {
     this.isSessionEnding = true;
-    this.promptSessionEnd();
+    this.endSessionSilently();
   }
 
   /**

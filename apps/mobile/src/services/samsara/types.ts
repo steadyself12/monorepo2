@@ -74,13 +74,12 @@ export interface SamsaraMessage {
  *   grounding -> body        Samsara says the PMR hand-off cue
  *   body      -> reframe     the cognitive-restructuring opener is detected
  *
- * "breathe" spans BOTH the intro screen (Samsara greets, asks "Are you ready?"
- * while the user sees a Begin button) AND the deterministic 4-7-8 program that
- * Begin kicks off. No mic in either: there is nothing to answer.
+ * "breathe" spans BOTH the intro screen (Samsara is silent until the user taps
+ * Begin, then says one greeting line) AND the deterministic 4-7-8 program that
+ * follows it. No mic in either: there is nothing to answer.
  *
- * "grounding" is 5-4-3-2 — every step is a question to the user, so the mic is
- * offered. "body" is PMR, which the user follows rather than answers, so it is
- * not.
+ * "grounding" is 5-4-3-2 and "body" is PMR; both run one step per turn, each
+ * step ending on a question, so the mic is offered in both.
  */
 export type SessionPhase = "breathe" | "grounding" | "body" | "reframe";
 
@@ -103,15 +102,15 @@ export const SESSION_PHASE_LABELS: Record<
 /**
  * Phases in which the TEST variant offers the microphone.
  *
- * Only "breathe" is excluded: its intro is answered by TAPPING "Let's regulate
- * together", and during the deterministic 4-7-8 program the live AI is muted and
- * a held mic would stream over the cue clips.
+ * Only "breathe" is excluded: its intro asks nothing at all and is answered by
+ * TAPPING "Let's regulate together", and during the deterministic 4-7-8 program
+ * the live AI is muted and a held mic would stream over the cue clips.
  *
- * "body" (PMR) is included even though the user mostly just follows along —
- * because it ENDS on a question ("How does your body feel now?"). With the mic
+ * "body" (PMR) needs it just as much as grounding: every muscle group ends on a
+ * question the user answers out loud ("What happened in your shoulders when you
+ * let go?"), and it closes on "How does your body feel now?". With the mic
  * hidden there, Samsara asked, waited, and the user had no way to answer: the
- * session froze on Phase 3 with no way forward. A mic that goes unused for a
- * minute is a far smaller problem than a dead end.
+ * session froze on Phase 3 with no way forward.
  */
 export const SESSION_PHASES_WITH_MIC: readonly SessionPhase[] = [
   "grounding",

@@ -44,16 +44,18 @@ import type { VoiceButtonMode, StatusMode } from "./VoiceStatus";
 // Maximum time user can spend on helpline screen before session ends (10 seconds)
 const HELPLINE_TIMEOUT_MS = 10000;
 
-// Inhale ambient bed: a very-low-volume looping background sound played only
-// while the orb is expanding (breathingPhase === "inhale"). Stops the moment
-// inhale ends. Bundled as a Metro asset (see assets/audio/).
+// Inhale ambient bed: a very-low-volume looping background sound played ONLY
+// while the orb is expanding (breathingPhase === "inhale"). It is cut the
+// instant the hold begins: the hold carries its spoken "Hold" cue and nothing
+// else — no bed under it, and the controller force-stops its own stream first
+// (see breathingController's hold step) — so after that one word the hold is
+// quiet, held by the orb frozen at full size. A Metro asset (assets/audio/).
 const INHALE_AMBIENT_SOUND = require("../../../assets/audio/myson-dr-52.m4a");
 const INHALE_AMBIENT_VOLUME = 0.18;
 // Exhale ambient bed: the SAME treatment on the contraction — a very-low-volume
 // looping background sound played only while the orb is shrinking
-// (breathingPhase === "exhale"). Pauses the instant exhale ends. Because the
-// breathingController STRETCHES the exhale phase beyond marin's spoken count
-// (EXHALE_STRETCH), this bed carries the slow tail after marin says "eight".
+// (breathingPhase === "exhale"). Pauses the instant exhale ends. It carries the
+// whole 8s exhale, since the "Breathe out" cue is ~1.5s of it.
 const EXHALE_AMBIENT_SOUND = require("../../../assets/audio/myson-dr-55.m4a");
 const EXHALE_AMBIENT_VOLUME = 0.35;
 
@@ -233,8 +235,9 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
 
   // TEST variant extras: the phase indicator + the tap-to-breathe control.
   const isTest = variant === "test";
-  // The TEST variant's FIRST screen: Samsara greets, asks "Are you ready?" and
-  // waits. The user cannot reply by voice — they tap "Let's regulate together".
+  // The TEST variant's FIRST screen: Samsara is silent and simply waits. The
+  // user cannot reply by voice — they tap "Let's regulate together", which is
+  // what makes her greet them, and the breathing follows straight after.
   const isTestIntro =
     isTest && !hasBegunBreathing && state.sessionPhase === "breathe";
   // Whether the microphone is offered at all. The TEST session hides it only
@@ -409,8 +412,9 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
 
   // Drive the ambient beds from the breathing phase. Inhale bed plays ONLY
   // while expanding (inhale); exhale bed plays ONLY while shrinking (exhale).
-  // Each pauses + mutes the instant its phase ends. Very low volume so they
-  // read as background, not foreground.
+  // Each pauses + mutes the instant its phase ends — so the hold, which owns no
+  // bed, carries only its spoken cue. Very low volume so they read as
+  // background, not foreground.
   useEffect(() => {
     const setBed = (
       sound: Audio.Sound | null,
@@ -556,10 +560,10 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
           />
         )}
 
-        {/* TEST variant: the ONLY way into breathing. Samsara says the opening
-            line, asks nothing, and goes silent — she never starts breathing
-            herself, and there is no mic here anyway. This tap is what begins it.
-            Disappears once breathing has begun. */}
+        {/* TEST variant: the ONLY way into breathing. Samsara is silent until
+            this tap — she never starts breathing herself, and there is no mic
+            here anyway. The tap makes her say one greeting line, then the
+            program runs. Disappears once breathing has begun. */}
         {isTestIntro && (
           <Button
             label="Let's regulate together"
