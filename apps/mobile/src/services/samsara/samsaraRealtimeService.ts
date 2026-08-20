@@ -124,6 +124,9 @@ const BREATHING_READY_PROMPT_RE = /\bare you ready\b/i;
 // Widen this whenever the closing line changes: if nothing here matches, Phase 3
 // is never armed and the relaxation simply does not happen.
 //
+// Matching only ARMS the hand-off; the session phase (and the screen) moves once
+// the turn has finished playing. See scanForSessionPhaseCues.
+//
 // This does two things: it moves the session phase to "body" for the on-screen
 // indicator, and it ARMS the Phase 3 kick-off injection (see startBodyPhase) —
 // without which PMR simply never happens. See SessionPhase.
@@ -2159,20 +2162,27 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   /**
    * Scan Samsara's streamed transcript for coarse session-phase transitions the
    * breathing controller can't tell us about. Currently just grounding -> body
-   * (the PMR hand-off).
+   * (the relaxation hand-off).
+   *
+   * ARMS the hand-off only — it deliberately does NOT move the session phase.
+   * The cue is matched MID-STREAM, while she is still speaking: the transition
+   * line comes at the end of grounding's closing turn, and that turn also
+   * carries the summary that paints their room back to them. Flipping the phase
+   * here swapped the screen to Phase 3 — its label, its "Done" button, no mic —
+   * while the Phase 2 summary was still being spoken. The phase now moves in
+   * startBodyPhase, once that audio has actually finished.
    *
    * Guarded on the CURRENT phase rather than a one-shot flag, so it can only
-   * ever move forward: the PMR cue words appearing again later (she may recap
-   * "that tension you released") can't drag a reframe session back to "body".
-   * TEST variant only — nothing else reads sessionPhase.
+   * ever move forward: the cue words appearing again later (she may recap "that
+   * tension you released") can't drag a reframe session back to "body". TEST
+   * variant only — nothing else reads sessionPhase.
    */
   private scanForSessionPhaseCues() {
     if (this.variant !== "test") return;
     if (this.sessionPhase !== "grounding") return;
     if (!this.currentAssistantText) return;
     if (PMR_HANDOFF_RE.test(this.currentAssistantText)) {
-      this.setSessionPhase("body");
-      // Arm the Phase 3 kick-off for when this turn ends (see startBodyPhase).
+      // Kick Phase 3 off when this turn ends (see startBodyPhase).
       this.pendingBodyHandoff = true;
     }
   }
@@ -2210,14 +2220,21 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         "[RealtimeVoice] Grounding complete - starting relaxation (Phase 3)",
       );
     this.relaxationStep = 0;
-    // Let "We'll now move to some physical relaxation." finish playing and leave
-    // a beat before the first instruction, so the two phases don't run together
-    // as one breathless sentence. See settleBeforeNextTurn.
+    // Let the whole closing turn — the summary AND "We'll now move to some
+    // physical relaxation." — finish playing, and leave a beat, before anything
+    // Phase 3 happens. See settleBeforeNextTurn.
     void (async () => {
       await this.settleBeforeNextTurn(
         SamsaraRealtimeService.PHASE_SEAM_GAP_MS,
       );
-      if (this.sessionPhase !== "body") return; // session moved on / ended
+      if (!this.isConnected || !this.ws) return;
+      if (this.isSessionEnding || this.isEmergencyEnding) return;
+      // Something else already advanced us (or ended the session).
+      if (this.sessionPhase !== "grounding") return;
+      // NOW move the phase: this is what swaps the screen over to Phase 3, so it
+      // waits until Phase 2 has genuinely finished speaking rather than firing
+      // the moment the transition line was heard mid-sentence.
+      this.setSessionPhase("body");
       this.speakRelaxationStep();
     })();
   }
