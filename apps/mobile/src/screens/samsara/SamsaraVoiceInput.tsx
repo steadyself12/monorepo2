@@ -240,12 +240,12 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // what makes her greet them, and the breathing follows straight after.
   const isTestIntro =
     isTest && !hasBegunBreathing && state.sessionPhase === "breathe";
-  // Whether the microphone is offered at all. The TEST session hides it only
-  // through "breathe" — the intro is answered by tapping, and during the
-  // deterministic 4-7-8 program the AI is muted and there is nothing to answer.
-  // Every later phase asks the user something (PMR included, on its closing
-  // "How does your body feel now?"), so all of them offer it. The live session
-  // always shows it. See SESSION_PHASES_WITH_MIC.
+  // Whether the microphone is offered at all. The TEST session hides it through
+  // "breathe" (the intro is answered by tapping, and the AI is muted for the
+  // deterministic program) and through "body" (the relaxation is a monologue
+  // that asks nothing). Grounding and reframe both ask the user questions, so
+  // they offer it. The live session always shows it. See
+  // SESSION_PHASES_WITH_MIC.
   const showMic = !isTest || SESSION_PHASES_WITH_MIC.includes(state.sessionPhase);
   // The phase label appears the moment the user commits to the session — i.e.
   // when they tap "Let's regulate together" — and then tracks the phase through

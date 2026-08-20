@@ -153,6 +153,10 @@ class SamsaraRealtimeService {
   // Armed when the grounding->PMR hand-off line is heard mid-stream; consumed on
   // the next response.done to kick Phase 3 off. See startBodyPhase.
   private pendingBodyHandoff = false;
+  // Set while Samsara is speaking the Phase 3 relaxation. That phase is a
+  // monologue with no mic, so the user cannot end it — the app drives Phase 4
+  // on the next response.done. See startReframePhase.
+  private pendingReframeHandoff = false;
   // prompt.md's raw template text, loaded once in connect() BEFORE the socket
   // opens so configureSession() (which runs synchronously inside the
   // "session.created" handler) can use it without awaiting. null = the read
@@ -567,6 +571,7 @@ class SamsaraRealtimeService {
     // re-connect resets the indicator.
     this.sessionPhase = "breathe";
     this.pendingBodyHandoff = false;
+    this.pendingReframeHandoff = false;
     this.onSessionPhaseChange?.("breathe");
 
     try {
@@ -736,10 +741,15 @@ class SamsaraRealtimeService {
         case "response.done":
           this.hasActiveResponse = false;
           if (this.pendingBodyHandoff && !this.isSessionEnding) {
-            // She just finished the grounding->PMR hand-off line. Phase 3 is
+            // She just finished the grounding->body hand-off line. Phase 3 is
             // driven, not waited for: kick it off instead of arming the dead-air
             // guard (there is nothing for the user to answer yet).
             this.startBodyPhase();
+          } else if (this.pendingReframeHandoff && !this.isSessionEnding) {
+            // She just finished the Phase 3 relaxation, which asked nothing and
+            // offered no mic. Drive Phase 4 rather than waiting on a user who
+            // has no way to reply.
+            this.startReframePhase();
           } else {
             // Samsara just finished a turn, so from here we are WAITING on the
             // user. Arm the dead-air guard (see scheduleSilenceNudge).
@@ -869,7 +879,7 @@ FROM PHASE 2 ONWARDS: speak even more softly and slowly than in Phase 1, and ask
 
 PHASE 2 — GROUNDING: Then guide grounding ("Look around. Tell me 5 things you can see." → then TEXTURE → 2 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste). The TEXTURE step replaces "4 things you can touch" and is built from THEIR answer: take the objects they just said they could see and ask what each one feels like, one at a time, by name ("Reach out and put your hand on that mug. What's the texture of it?"). Ask about TWO objects only and then move on, use their objects only, pick ones they can actually reach, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). Never answer with a bare "Good." — say one short warm line about something they actually named ("Your dog, right there with you.") before the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — tell them where they are up to and help them find the rest ("That's three. Two more — what else is in front of you?"), at most twice, then let it go kindly.
 
-PHASE 3 — BODY: Progressive muscle relaxation, run EXACTLY like Phase 2 — ONE muscle group per turn, then stop and wait. Shoulders first ("Raise your shoulders up to your ears... hold... two... three... now let them drop."), then gentle fists, then legs pressed into the floor; each said slowly at the speed of a real three-second hold, followed by one short calming line and ONE gentle open question about what they just felt there, then silence. Never run two muscle groups together, and never ask a yes/no "did you do it?". After they answer the third, ask "How does your body feel now?", wait, and respond to what they said before moving on.
+PHASE 3 — BODY: A MONOLOGUE with no microphone — ask NOTHING and wait for nothing; say the whole thing in one unhurried turn. No counting and no tensing: never "hold... two... three", and never ask them to raise, squeeze or clench anything. Take four places that are already holding tension and let each soften, in order — SHOULDERS (notice where they are, let them drop), EYEBROWS (let the brow and the space between the eyes smooth out), JAW (let the teeth come apart, let it hang loose), FINGERS (let the hands untense and fall open). For each: name the place, invite the softening, one short line about how the release feels, then a pause of about a second. Close by gathering all four and widening it to the whole body — their open hands, loose jaw, smooth brow, low shoulders, and let that softness spread everywhere else they were holding. Then stop, and ask nothing.
 
 PHASE 4 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on — still one per turn, then wait.
 
@@ -2132,7 +2142,12 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     if (!this.isConnected || !this.ws) return;
     if (this.isSessionEnding || this.isEmergencyEnding) return;
     if (__DEV__)
-      console.log("[RealtimeVoice] Grounding complete - starting PMR (Phase 3)");
+      console.log(
+        "[RealtimeVoice] Grounding complete - starting relaxation (Phase 3)",
+      );
+    // Phase 3 asks the user nothing and there is no mic, so nothing will arrive
+    // to move the session on. Arm the Phase 4 hand-off for when this turn ends.
+    this.pendingReframeHandoff = true;
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -2142,12 +2157,49 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
           {
             type: "input_text",
             text:
-              "[SYSTEM: grounding complete] You have just said the hand-off line, so do NOT repeat it. Begin the body exercise NOW — do not wait for the user to say anything first, and do not move on to what is on their mind yet. " +
-              'Say ONLY the first muscle group: "Raise your shoulders up to your ears... hold... two... three... now let them drop." — said slowly, at the speed of a real three-second hold — then one short calming line, then ONE gentle open question about what they just felt in their shoulders. ' +
-              "If you already gave the shoulders instruction in the turn you just finished, do NOT repeat it — pick up at the next muscle group instead. " +
-              "Then STOP and end your turn and WAIT for their answer; they hold a button to speak, so a few seconds of silence is correct. " +
-              "The one-question-per-turn rule still holds and it applies here too: after they answer, say one short line about the word THEY used, then the NEXT single muscle group (gentle fists, then legs pressed into the floor) the same way — instruction, calming line, one question, silence. Never run two muscle groups together in one turn. " +
-              'After the third group has been answered, ask "How does your body feel now?", wait for their answer, respond to it, and only then move into what is on their mind.',
+              "[SYSTEM: grounding complete] You have just said the hand-off line, so do NOT repeat it. Begin the body relaxation NOW — do not wait for the user to say anything, and do not move on to what is on their mind yet. " +
+              "This phase is a MONOLOGUE and there is NO microphone: ask NOTHING, invite no reply, and do not pause for an answer. Say the whole sequence below in this ONE turn. " +
+              "NO counting and NO tensing: never say \"hold... two... three\", and never ask them to raise, squeeze, clench or press anything. Instead take four places that are ALREADY holding tension and let each one soften, in this order — SHOULDERS (notice where they are sitting, let them drop), then EYEBROWS (let the brow and the space between the eyes smooth out), then JAW (let the teeth come apart, let it hang loose and heavy), then FINGERS (let the hands untense and fall open, soft and still). " +
+              "For each one: name the place, invite the softening, then one short line about how the letting-go FEELS. Leave about a second of pause between them, and say all of it slowly. " +
+              "Then CLOSE by gathering all four together and widening it to the whole body: their open hands, their loose jaw, their smooth brow, their shoulders low and easy, and let that same softness spread everywhere else they were holding. Your own words throughout — warm and unhurried, never recited. " +
+              "Then STOP. Do NOT ask how their body feels, do NOT ask what they noticed, and do NOT start on what is on their mind — you will be prompted for that next."
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
+  }
+
+  /**
+   * Phase 3 (body relaxation) is done. Drive the Phase 4 opener.
+   *
+   * Needed because Phase 3 is a monologue with no microphone: it ends on a
+   * statement, not a question, so nothing the user does can advance the
+   * session. Mirrors startBodyPhase — fired on response.done, since a
+   * response.create while one is in flight is rejected.
+   *
+   * The opener carries the phrases checkForCognitivePhase looks for, so saying
+   * it is also what flips the on-screen phase to "Reframe" and brings the mic
+   * back (see COGNITIVE_PHASE_INDICATORS / SESSION_PHASES_WITH_MIC).
+   */
+  private startReframePhase() {
+    this.pendingReframeHandoff = false;
+    if (!this.isConnected || !this.ws) return;
+    if (this.isSessionEnding || this.isEmergencyEnding) return;
+    if (__DEV__)
+      console.log("[RealtimeVoice] Relaxation complete - starting Phase 4");
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "[SYSTEM: relaxation complete] The body relaxation is finished, so do NOT repeat any of it and do not add more relaxation. Move into the final phase NOW. " +
+              'Say very close to exactly this, softly: "Your body is so much calmer now. What\'s been on your mind?" ' +
+              "Then STOP and end your turn and WAIT. The user has a microphone again from here and holds a button to speak, so a few seconds of silence is correct. Ask this ONE question only — do not stack a second one on top of it.",
           },
         ],
       },

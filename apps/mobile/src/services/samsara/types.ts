@@ -106,15 +106,14 @@ export const SESSION_PHASE_LABELS: Record<
  * TAPPING "Let's regulate together", and during the deterministic 4-7-8 program
  * the live AI is muted and a held mic would stream over the cue clips.
  *
- * "body" (PMR) needs it just as much as grounding: every muscle group ends on a
- * question the user answers out loud ("What happened in your shoulders when you
- * let go?"), and it closes on "How does your body feel now?". With the mic
- * hidden there, Samsara asked, waited, and the user had no way to answer: the
- * session froze on Phase 3 with no way forward.
+ * "body" is excluded too, for the opposite reason to what you might expect: the
+ * relaxation is a MONOLOGUE — Samsara names three places to soften and asks
+ * nothing — so a mic there would offer a control with nothing to answer. Note
+ * this means nothing the user does can end Phase 3, which is why the app drives
+ * Phase 4 itself (see startReframePhase in samsaraRealtimeService).
  */
 export const SESSION_PHASES_WITH_MIC: readonly SessionPhase[] = [
   "grounding",
-  "body",
   "reframe",
 ];
 
