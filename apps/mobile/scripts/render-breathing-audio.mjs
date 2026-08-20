@@ -40,9 +40,9 @@
  *
  * Outputs (overwrites) in apps/mobile/assets/audio/:
  *   breathing-ready.wav   "Let's breathe together."
- *   breathing-inhale.wav  "Breathe in... one... two... three... four."
- *   breathing-hold.wav    "Hold... one... two... three... four... five... six... seven."
- *   breathing-exhale.wav  "Breathe out... one... two... three... four... five... six... seven... eight."
+ *   breathing-inhale.wav  "Breathe in."
+ *   breathing-hold.wav    "Hold."
+ *   breathing-exhale.wav  "Breathe out."
  *   breathing-end.wav     "Good. Let's ground you now."
  */
 import { writeFileSync, mkdirSync } from "node:fs";
@@ -53,48 +53,49 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const OUT_DIR = join(__dirname, "..", "assets", "audio");
 
-// Clip → exact spoken text. Each PHASE clip carries the cue + ALL its counts;
-// marin paces the counts at its natural cadence. breathingController MEASURES
-// each rendered clip's actual duration after loading and uses THAT as the
-// phase duration, so the orb expands/holds/contracts in lockstep with however
-// marin paced the counts — no hardcoded timing, and the same audio bytes play
-// every run (deterministic). Ready + end are short one-liners. The ellipses
-// give marin a natural breath between the cue and the counts.
+// Clip → exact spoken text. Each PHASE clip is JUST ITS CUE — no counting.
+// Samsara says "Breathe in", the orb expands for the prescribed 4s, and the
+// ambient bed carries the rest; the visual is the pacer, the voice only names
+// the phase. Counting out loud was removed deliberately: it made every phase as
+// long as marin's count (a "4-7-8" that really ran 6/10.5/12s) and left nothing
+// for the orb to lead.
+//
+// So breathingController does NOT measure these clips — the breath lengths are
+// prescribed in DEFAULT_BREATHING_PLAN (5000/5000/8000ms). Only the clips that
+// are pure speech (ready, end, affirmations) are still sized from their audio.
 const CLIPS = [
   { file: "breathing-ready.wav", text: "Let's breathe together." },
-  {
-    file: "breathing-inhale.wav",
-    text: "Breathe in... one... two... three... four.",
-  },
-  {
-    file: "breathing-hold.wav",
-    text: "Hold... one... two... three... four... five... six... seven.",
-  },
-  {
-    file: "breathing-exhale.wav",
-    text: "Breathe out... one... two... three... four... five... six... seven... eight.",
-  },
+  { file: "breathing-inhale.wav", text: "Breathe in." },
+  { file: "breathing-hold.wav", text: "Hold." },
+  { file: "breathing-exhale.wav", text: "Breathe out." },
   { file: "breathing-end.wav", text: "Good. Let's ground you now." },
-  // AFFIRMATIONS — spoken in the exhale's stretched silent tail, one per cycle,
-  // so the user is never left breathing into dead air while the orb contracts.
-  // Wording is taken from prompt.md's own between-cycle calming phrases, which
-  // is what the live AI used to say here before it was muted for this flow.
+  // AFFIRMATIONS — a tiny line of encouragement spoken in the still gap after
+  // each cycle's exhale (the orb pins small on `holdEmpty`; nothing is counted).
+  // One is drawn at RANDOM per gap, so a session rarely sounds like the last.
+  //
+  // Wording is deliberately POSITION-INDEPENDENT: no "one more" or "let's do
+  // another", because any line can land in any gap once they are shuffled.
+  // Keep them SHORT (~1-2s) — a long line makes the gap drag between breaths.
+  // And keep them STATEMENTS, not instructions ("stay with that", "feel the
+  // calm") — the cue clips already tell the user what to do.
+  //
+  // NOT compliments on their performance. "You're doing fantastic / so well /
+  // beautifully" was three near-identical pats on the head, and it landed blunt
+  // and forgettable: it praised the user for breathing correctly instead of
+  // telling them anything. Each line now NOTICES something that is actually
+  // happening in their body or gives them permission to stop working — specific
+  // enough to be worth hearing, and different enough from each other that four
+  // in one session don't blur together.
   // Prose, not counts: these are NOT re-paced by repace-breathing-audio.mjs.
-  {
-    file: "breathing-affirm-1.wav",
-    text: "Good. Feel your body softening. Let's do another.",
-  },
-  {
-    file: "breathing-affirm-2.wav",
-    text: "Beautiful. Feel the calm spreading through you. One more.",
-  },
-  {
-    file: "breathing-affirm-3.wav",
-    text: "You're doing so well. Feel the calm settling in.",
-  },
+  { file: "breathing-affirm-1.wav", text: "There's a little more room in your chest already." },
+  { file: "breathing-affirm-2.wav", text: "Your body is remembering how to rest." },
+  { file: "breathing-affirm-3.wav", text: "Your shoulders are lower than they were." },
+  { file: "breathing-affirm-4.wav", text: "The tightness is letting go on its own." },
+  { file: "breathing-affirm-5.wav", text: "Nothing else needs you right now." },
+  { file: "breathing-affirm-6.wav", text: "The calm is already arriving." },
 ];
 
-// `--only=inhale,affirm` renders just the clips whose filename contains one of
+// `--only=inhale,hold` renders just the clips whose filename contains one of
 // the given substrings. WITHOUT this, a re-run would overwrite every clip —
 // including inhale/hold/exhale, whose exact pacing is applied afterwards by
 // repace-breathing-audio.mjs and would be silently lost. Default: render all.
@@ -116,9 +117,8 @@ const REALTIME_INSTRUCTIONS =
   "Do NOT add any preamble, acknowledgement, greeting, or extra words. Do NOT " +
   "comment on the text. Output ONLY the spoken text, as Samsara: a warm, gentle " +
   "woman speaking softly, slowly, calmly, and kindly. Keep an EVEN, STEADY " +
-  "cadence — space every number the same comfortable distance apart, with the " +
-  "SAME unhurried rhythm for every phase (breathe in, hold, and breathe out). " +
-  "Do NOT rush the hold; count it at exactly the same pace as the other phases.";
+  "cadence and let each line settle — never clipped or hurried. End on a gentle, " +
+  "settled note rather than a rising or instructional one.";
 
 const VOICE = process.env.BREATHING_VOICE || "marin";
 const REALTIME_MODEL = process.env.BREATHING_REALTIME_MODEL || "gpt-realtime-2.1";

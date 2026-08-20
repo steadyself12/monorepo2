@@ -81,7 +81,7 @@ const PCM_CHUNK_BYTES = 48000;
 const BASE64_CHUNK_CHARS = (PCM_CHUNK_BYTES / 3) * 4;
 
 /**
- * Fixed breathing plan (4 in / 6 hold / 8 out, four times). Each phase clip carries the cue + all its counts, spoken
+ * Fixed breathing plan (5 in / 5 hold / 8 out, four times). Each phase clip carries the cue + all its counts, spoken
  * by marin at its natural cadence (no forced 2s — that steering sounded
  * robotic). At runtime `start()` MEASURES each rendered clip's actual duration
  * (parsed from the WAV header) and uses THAT as the step's phase duration, so
@@ -111,14 +111,16 @@ export const DEFAULT_BREATHING_PLAN: BreathingPlan = {
   // fit it so the last word isn't cut when the inhale clip fires.
   readyMs: 2500,
   cycles: 4,
-  // PRESCRIBED breath lengths — a true, real-time 4-6-8. These are the timing,
+  // PRESCRIBED breath lengths — a true, real-time 5-5-8. These are the timing,
   // not a fallback: the cue clips ("Breathe in") are ~1s of speech and say
   // nothing about how long to breathe, so the orb and these constants are the
   // pacer. See BREATH_PHASES in applyMeasuredDurations.
-  inhaleMs: 4000,
-  // 6s, not the textbook 7 — a 7s hold on top of a 4s inhale was long enough
-  // to start feeling like strain rather than settling.
-  holdMs: 6000,
+  // 5s in, 5s held, 8s out. Not a textbook 4-7-8: a 4s inhale arrived before
+  // the lungs were really full, and a 6-7s hold on top of it tipped from
+  // settling into strain. The long exhale is the part that does the calming, so
+  // it keeps the whole 8s.
+  inhaleMs: 5000,
+  holdMs: 5000,
   exhaleMs: 8000,
   endMs: 2500,
 };
