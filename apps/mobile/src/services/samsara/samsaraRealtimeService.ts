@@ -114,18 +114,21 @@ const BREATHING_SETUP_LINE_RE =
 // yes-like reply starts the deterministic program.
 const BREATHING_READY_PROMPT_RE = /\bare you ready\b/i;
 
-// The hand-off from 5-4-3-2 grounding into PMR. promptTest.md ends the
-// grounding block with the verbatim line "Let's release some tension from your
-// body."; the first PMR instruction ("Raise your shoulders up to your ears") is
-// matched too, in case she runs the two together and the transition line is
-// paraphrased, and "you're grounded" (the verbatim line immediately before it)
-// as a second chance if she rewords the transition entirely. TEST variant only.
+// The hand-off from grounding into the physical relaxation. promptTest.md ends
+// the grounding block with the verbatim line "We'll now move to some physical
+// relaxation." — the primary match. "release some tension" is kept because the
+// LIVE script (prompt.md) still uses that wording, and "you're grounded" (the
+// line just before, part of the same closing turn) is a second chance if she
+// rewords the transition entirely.
+//
+// Widen this whenever the closing line changes: if nothing here matches, Phase 3
+// is never armed and the relaxation simply does not happen.
 //
 // This does two things: it moves the session phase to "body" for the on-screen
 // indicator, and it ARMS the Phase 3 kick-off injection (see startBodyPhase) —
 // without which PMR simply never happens. See SessionPhase.
 const PMR_HANDOFF_RE =
-  /\b(?:release\s+(?:some\s+)?tension|shoulders\s+up\s+to\s+your\s+ears|you(?:'|’)?re\s+grounded)\b/i;
+  /\b(?:physical\s+relaxation|release\s+(?:some\s+)?tension|you(?:'|’)?re\s+grounded)\b/i;
 
 // The user's confirmation to "Are you ready?" — a yes-like reply, matched
 // against the USER transcript only while awaitingReadyConfirmation.
@@ -288,7 +291,7 @@ class SamsaraRealtimeService {
   // The silence between the grounding hand-off line and the first relaxation
   // instruction. Long enough to read as "we have arrived somewhere new" rather
   // than one continuous sentence.
-  private static readonly PHASE_SEAM_GAP_MS = 1800;
+  private static readonly PHASE_SEAM_GAP_MS = 2000;
   // The seam out of the relaxation and into the reframe question. A touch
   // longer: they have just been told to let everything go, and asking what is
   // on their mind immediately undoes it.
@@ -938,7 +941,7 @@ PHASE 1 — BREATHE: Say NOTHING until the app asks you to speak — the user ta
 
 FROM PHASE 2 ONWARDS: speak even more softly and slowly than in Phase 1, and ask ONE question per turn — ask it, then STOP and end your turn and wait in silence for their reply. You cannot pause mid-sentence to listen, so ending the turn IS how you listen. Never run several steps together and never answer your own question.
 
-PHASE 2 — GROUNDING: Then guide grounding, ONE question per turn: "Look around. Tell me 5 things you can see." → "And what are the two things closest to you right now — the nearest things within reach of your hands?" → TEXTURE (what those TWO things feel like, one per turn) → 2 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste. Ask what is WITHIN REACH before asking about texture; never pick the objects yourself out of the 5 they could see, since most of those are across the room and asking them to touch something unreachable makes them feel unheard. Two textures only, then move on. Ask for the TEXTURE, not the object, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). ALWAYS say something back about what they actually said before the next question — every single reply, with no exceptions, even when the answer is short, vague or "I don't know". Never a bare "Good." and never open a turn with the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — FIRST picture the scene back to them from what they DID name, as a place rather than a list ("A lamp, your mug, the window. So there's a bit of light beside you, and something warm in your hands."), THEN gently invite the rest ("That's three. Two more — what else is in front of you? Even something small."). At most twice per step, then let it go kindly.
+PHASE 2 — GROUNDING: Then guide grounding, ONE question per turn: "Look around. Tell me 5 things you can see." → "And what are the two things closest to you right now — the nearest things within reach of your hands?" → TEXTURE (what those TWO things feel like, one per turn) → 2 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste. Ask what is WITHIN REACH before asking about texture; never pick the objects yourself out of the 5 they could see, since most of those are across the room and asking them to touch something unreachable makes them feel unheard. Two textures only, then move on. Ask for the TEXTURE, not the object, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). ALWAYS say something back about what they actually said before the next question — every single reply, with no exceptions, even when the answer is short, vague or "I don't know". Never a bare "Good." and never open a turn with the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — FIRST picture the scene back to them from what they DID name, as a place rather than a list ("A lamp, your mug, the window. So there's a bit of light beside you, and something warm in your hands."), THEN gently invite the rest ("That's three. Two more — what else is in front of you? Even something small."). At most twice per step, then let it go kindly. THE LAST TURN OF GROUNDING IS COMPULSORY: before handing them on, take everything they gave you across the whole exercise — what they could see, the two things within reach, how those felt, what they could hear, what they could smell — and say their place back to them as a couple of warm sentences, a picture of somewhere safe they are sitting in right now rather than a list or a summary ("So here you are. A little lamp beside you, the rain on the window... a warm mug in your hands, that low hum from the fridge. That's your room, right now — and it's a good place to be."). Use only their own words and things, never add an object they did not name, and never make it a tally of what they managed. Then end that turn on the VERBATIM line "We'll now move to some physical relaxation." and stop there.
 
 PHASE 3 — BODY: ONE place per turn, and the USER paces it — there is no microphone, they have a "Done" button and tap it when they have finished with the place you just gave them. So give one place, stop, and end your turn; the app comes back to you for the next. Ask NOTHING, and never ask them to tell you when they are done — the button does that. No counting and no tensing: never "hold... two... three", and never ask them to raise, squeeze or clench anything; this is noticing tension that is already there and letting it go. Four places in order, one per turn — SHOULDERS (notice where they are, let them drop), EYEBROWS (let the brow and the space between the eyes smooth out), JAW (let the teeth come apart, let it hang loose), FINGERS (let the hands untense and fall open). Each turn: name the place, invite the softening, one short line about how the release feels — three sentences at most, slowly. Then a final closing turn gathering all four and widening it to the whole body — their open hands, loose jaw, smooth brow, low shoulders, and let that softness spread everywhere else they were holding. Then stop, and ask nothing.
 
@@ -2183,7 +2186,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    * conversation: "every turn is ONE question or ONE short reflection, then
    * silence... never move on until the user has answered." PMR is a sequence of
    * INSTRUCTIONS, not questions, so that rule quietly forbids it: Samsara said
-   * the hand-off line ("Let's release some tension from your body."), ended her
+   * the hand-off line ("We'll now move to some physical relaxation."), ended her
    * turn as instructed, and waited for an answer to a question she never asked.
    * The dead-air nudge then fired — and it says "do NOT skip ahead to another
    * exercise", pinning her there — so the body work was skipped entirely and the
@@ -2207,7 +2210,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         "[RealtimeVoice] Grounding complete - starting relaxation (Phase 3)",
       );
     this.relaxationStep = 0;
-    // Let "Let's release some tension from your body." finish playing and leave
+    // Let "We'll now move to some physical relaxation." finish playing and leave
     // a beat before the first instruction, so the two phases don't run together
     // as one breathless sentence. See settleBeforeNextTurn.
     void (async () => {
