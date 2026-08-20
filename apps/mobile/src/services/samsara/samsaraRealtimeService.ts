@@ -132,6 +132,33 @@ const PMR_HANDOFF_RE =
 const USER_READY_CONFIRMATION_RE =
   /\b(yes|yeah|yep|sure|okay|ok|ready|please|mh+|mm-hm|uh-huh)\b/i;
 
+// Phase 3's relaxation points, in order. Each is ONE spoken turn, and the user
+// taps "Done" to move to the next — so the pace is theirs, not a timer's (see
+// advanceRelaxation). `brief` is what the injection tells her to cover; the
+// wording is hers.
+const RELAXATION_POINTS: readonly { key: string; brief: string }[] = [
+  {
+    key: "shoulders",
+    brief:
+      "their SHOULDERS — invite them to notice where their shoulders are sitting right now, and let them drop, and drop a little further",
+  },
+  {
+    key: "eyebrows",
+    brief:
+      "their EYEBROWS — the brow and the space between the eyes, where tension gathers without them ever noticing; let it smooth out and go soft",
+  },
+  {
+    key: "jaw",
+    brief:
+      "their JAW — let the teeth come apart and the jaw hang loose and heavy",
+  },
+  {
+    key: "fingers",
+    brief:
+      "their FINGERS — let the hands untense and fall open, soft and still",
+  },
+];
+
 class SamsaraRealtimeService {
   private ws: WebSocket | null = null;
   private isConnected = false;
@@ -157,6 +184,9 @@ class SamsaraRealtimeService {
   // monologue with no mic, so the user cannot end it — the app drives Phase 4
   // on the next response.done. See startReframePhase.
   private pendingReframeHandoff = false;
+  // Index of the NEXT relaxation point to speak in Phase 3 (see
+  // RELAXATION_POINTS). Advanced by the user's "Done" taps.
+  private relaxationStep = 0;
   // prompt.md's raw template text, loaded once in connect() BEFORE the socket
   // opens so configureSession() (which runs synchronously inside the
   // "session.created" handler) can use it without awaiting. null = the read
@@ -252,6 +282,17 @@ class SamsaraRealtimeService {
   // with ~1s pauses (~10s), so this leaves generous headroom; it is only a
   // backstop against a stuck `isPlayingAudio` flag.
   private static readonly GREETING_MAX_SPEECH_MS = 25000;
+  // Ceiling on waiting for her audio to drain before a driven hand-off (see
+  // settleBeforeNextTurn). Only a backstop against a stuck isPlayingAudio.
+  private static readonly PLAYBACK_DRAIN_MAX_MS = 20000;
+  // The silence between the grounding hand-off line and the first relaxation
+  // instruction. Long enough to read as "we have arrived somewhere new" rather
+  // than one continuous sentence.
+  private static readonly PHASE_SEAM_GAP_MS = 1800;
+  // The seam out of the relaxation and into the reframe question. A touch
+  // longer: they have just been told to let everything go, and asking what is
+  // on their mind immediately undoes it.
+  private static readonly REFRAME_SEAM_GAP_MS = 2200;
   private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
   private lastFileSize = 0;
   private actualSampleRate = 24000; // Will be read from WAV header
@@ -540,11 +581,30 @@ class SamsaraRealtimeService {
     let waited = 0;
     while (waited < timeoutMs) {
       if (predicate()) return true;
-      if (!this.isConnected || !this.pendingBreathingGreeting) return false;
+      if (!this.isConnected) return false;
       await new Promise((resolve) => setTimeout(resolve, 100));
       waited += 100;
     }
     return predicate();
+  }
+
+  /**
+   * Let the line she is currently speaking finish, then leave a deliberate beat
+   * of silence before the next turn is requested.
+   *
+   * `response.done` fires when GENERATION finishes, but her audio is still
+   * draining out of the speaker for seconds afterwards — so a hand-off that
+   * requests the next response there lands the new line on top of the tail of
+   * the old one. That is what made the grounding -> body seam feel rushed: two
+   * turns with no breath between them. Waiting on playback and then pausing
+   * turns a hard cut into a transition.
+   */
+  private async settleBeforeNextTurn(gapMs: number): Promise<void> {
+    await this.waitFor(
+      () => !this.isPlayingAudio,
+      SamsaraRealtimeService.PLAYBACK_DRAIN_MAX_MS,
+    );
+    await new Promise((resolve) => setTimeout(resolve, gapMs));
   }
 
   /**
@@ -572,6 +632,7 @@ class SamsaraRealtimeService {
     this.sessionPhase = "breathe";
     this.pendingBodyHandoff = false;
     this.pendingReframeHandoff = false;
+    this.relaxationStep = 0;
     this.onSessionPhaseChange?.("breathe");
 
     try {
@@ -879,7 +940,7 @@ FROM PHASE 2 ONWARDS: speak even more softly and slowly than in Phase 1, and ask
 
 PHASE 2 — GROUNDING: Then guide grounding, ONE question per turn: "Look around. Tell me 5 things you can see." → "And what are the two things closest to you right now — the nearest things within reach of your hands?" → TEXTURE (what those TWO things feel like, one per turn) → 2 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste. Ask what is WITHIN REACH before asking about texture; never pick the objects yourself out of the 5 they could see, since most of those are across the room and asking them to touch something unreachable makes them feel unheard. Two textures only, then move on. Ask for the TEXTURE, not the object, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). ALWAYS say something back about what they actually said before the next question — every single reply, with no exceptions, even when the answer is short, vague or "I don't know". Never a bare "Good." and never open a turn with the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — FIRST picture the scene back to them from what they DID name, as a place rather than a list ("A lamp, your mug, the window. So there's a bit of light beside you, and something warm in your hands."), THEN gently invite the rest ("That's three. Two more — what else is in front of you? Even something small."). At most twice per step, then let it go kindly.
 
-PHASE 3 — BODY: A MONOLOGUE with no microphone — ask NOTHING and wait for nothing; say the whole thing in one unhurried turn. No counting and no tensing: never "hold... two... three", and never ask them to raise, squeeze or clench anything. Take four places that are already holding tension and let each soften, in order — SHOULDERS (notice where they are, let them drop), EYEBROWS (let the brow and the space between the eyes smooth out), JAW (let the teeth come apart, let it hang loose), FINGERS (let the hands untense and fall open). For each: name the place, invite the softening, one short line about how the release feels, then a pause of about a second. Close by gathering all four and widening it to the whole body — their open hands, loose jaw, smooth brow, low shoulders, and let that softness spread everywhere else they were holding. Then stop, and ask nothing.
+PHASE 3 — BODY: ONE place per turn, and the USER paces it — there is no microphone, they have a "Done" button and tap it when they have finished with the place you just gave them. So give one place, stop, and end your turn; the app comes back to you for the next. Ask NOTHING, and never ask them to tell you when they are done — the button does that. No counting and no tensing: never "hold... two... three", and never ask them to raise, squeeze or clench anything; this is noticing tension that is already there and letting it go. Four places in order, one per turn — SHOULDERS (notice where they are, let them drop), EYEBROWS (let the brow and the space between the eyes smooth out), JAW (let the teeth come apart, let it hang loose), FINGERS (let the hands untense and fall open). Each turn: name the place, invite the softening, one short line about how the release feels — three sentences at most, slowly. Then a final closing turn gathering all four and widening it to the whole body — their open hands, loose jaw, smooth brow, low shoulders, and let that softness spread everywhere else they were holding. Then stop, and ask nothing.
 
 PHASE 4 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on — still one per turn, then wait.
 
@@ -2145,9 +2206,51 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       console.log(
         "[RealtimeVoice] Grounding complete - starting relaxation (Phase 3)",
       );
-    // Phase 3 asks the user nothing and there is no mic, so nothing will arrive
-    // to move the session on. Arm the Phase 4 hand-off for when this turn ends.
-    this.pendingReframeHandoff = true;
+    this.relaxationStep = 0;
+    // Let "Let's release some tension from your body." finish playing and leave
+    // a beat before the first instruction, so the two phases don't run together
+    // as one breathless sentence. See settleBeforeNextTurn.
+    void (async () => {
+      await this.settleBeforeNextTurn(
+        SamsaraRealtimeService.PHASE_SEAM_GAP_MS,
+      );
+      if (this.sessionPhase !== "body") return; // session moved on / ended
+      this.speakRelaxationStep();
+    })();
+  }
+
+  /**
+   * The user tapped "Done" on the relaxation point she just gave them. Speak
+   * the next one — or the closing line, if that was the last.
+   *
+   * Phase 3 has no microphone, so this tap is the ONLY thing that advances it.
+   * That is deliberate: a timer would either rush someone who is still letting
+   * their shoulders go, or leave someone who is ready sitting in silence.
+   */
+  advanceRelaxation() {
+    if (!this.isConnected || !this.ws) return;
+    if (this.sessionPhase !== "body") return;
+    if (this.isSessionEnding || this.isEmergencyEnding) return;
+    // Still talking — ignore the tap rather than speaking over herself. The UI
+    // disables the button while she speaks; this is the guard behind it.
+    if (this.hasActiveResponse || this.isPlayingAudio) return;
+    this.speakRelaxationStep();
+  }
+
+  /**
+   * Speak the relaxation point at `relaxationStep` and advance the cursor. Once
+   * the points are exhausted this becomes the closing line instead.
+   */
+  private speakRelaxationStep() {
+    const point = RELAXATION_POINTS[this.relaxationStep];
+    if (!point) {
+      this.speakRelaxationClose();
+      return;
+    }
+    this.relaxationStep++;
+    const isFirst = this.relaxationStep === 1;
+    if (__DEV__)
+      console.log(`[RealtimeVoice] Relaxation point: ${point.key}`);
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -2157,12 +2260,42 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
           {
             type: "input_text",
             text:
-              "[SYSTEM: grounding complete] You have just said the hand-off line, so do NOT repeat it. Begin the body relaxation NOW — do not wait for the user to say anything, and do not move on to what is on their mind yet. " +
-              "This phase is a MONOLOGUE and there is NO microphone: ask NOTHING, invite no reply, and do not pause for an answer. Say the whole sequence below in this ONE turn. " +
-              "NO counting and NO tensing: never say \"hold... two... three\", and never ask them to raise, squeeze, clench or press anything. Instead take four places that are ALREADY holding tension and let each one soften, in this order — SHOULDERS (notice where they are sitting, let them drop), then EYEBROWS (let the brow and the space between the eyes smooth out), then JAW (let the teeth come apart, let it hang loose and heavy), then FINGERS (let the hands untense and fall open, soft and still). " +
-              "For each one: name the place, invite the softening, then one short line about how the letting-go FEELS. Leave about a second of pause between them, and say all of it slowly. " +
-              "Then CLOSE by gathering all four together and widening it to the whole body: their open hands, their loose jaw, their smooth brow, their shoulders low and easy, and let that same softness spread everywhere else they were holding. Your own words throughout — warm and unhurried, never recited. " +
-              "Then STOP. Do NOT ask how their body feels, do NOT ask what they noticed, and do NOT start on what is on their mind — you will be prompted for that next."
+              (isFirst
+                ? "[SYSTEM: grounding complete] You have just said the hand-off line, so do NOT repeat it. Begin the body relaxation now. "
+                : "[SYSTEM: next relaxation point] They have signalled they are ready to move on. Do NOT repeat or revisit the place you just gave them. ") +
+              `This turn covers ONE place and one place only: ${point.brief}. ` +
+              "Name the place, invite the softening, then ONE short line about how the letting-go FEELS there. Three sentences at the very most, said slowly, with about a second of pause between them. " +
+              "There is NO microphone in this phase: ask NOTHING, invite no reply, and never ask them to tell you when they are done — a button does that. " +
+              "No counting and no tensing anywhere: never say \"hold... two... three\", and never ask them to raise, squeeze, clench or press anything. This is noticing tension that is already there and letting it go. " +
+              "Then STOP and end your turn. Do NOT move on to another part of the body, do NOT summarise, and do NOT start on what is on their mind.",
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
+  }
+
+  /**
+   * The closing line of Phase 3: gather every place they have softened and
+   * widen it to the whole body. Arms the Phase 4 hand-off, since nothing the
+   * user does can end this turn.
+   */
+  private speakRelaxationClose() {
+    if (__DEV__) console.log("[RealtimeVoice] Relaxation close");
+    this.pendingReframeHandoff = true;
+    const named = RELAXATION_POINTS.map((p) => p.key).join(", ");
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "[SYSTEM: relaxation points done] This is the CLOSING turn of the body phase. " +
+              `Gather everything they have just softened — ${named} — naming each one as it is NOW ("your open hands, your loose jaw, your smooth brow, your shoulders low and easy"), and then widen it out: invite that same softness to spread through the rest of them, everywhere else they were holding. ` +
+              "Your own words, warm and unhurried, a few sentences at most. Ask NOTHING — there is no microphone here — and do not start on what is on their mind. Then stop.",
           },
         ],
       },
@@ -2188,6 +2321,19 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     if (this.isSessionEnding || this.isEmergencyEnding) return;
     if (__DEV__)
       console.log("[RealtimeVoice] Relaxation complete - starting Phase 4");
+    void (async () => {
+      // Same seam treatment as grounding -> body: let the closing line land and
+      // leave a beat before asking what is on their mind.
+      await this.settleBeforeNextTurn(
+        SamsaraRealtimeService.REFRAME_SEAM_GAP_MS,
+      );
+      if (!this.isConnected || this.isSessionEnding) return;
+      this.sendReframeOpener();
+    })();
+  }
+
+  /** The Phase 4 opener itself, sent once the Phase 3 seam has settled. */
+  private sendReframeOpener() {
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -2312,7 +2458,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    * MAX_CONSECUTIVE_SILENCE_NUDGES so a user who has genuinely put the phone
    * down isn't nagged in a loop; the count resets the moment they speak.
    *
-   * Not armed during "breathe": Phase 1 is silent by design — the TEST session
+   * Not armed during "breathe" or "body": Phase 1 is silent by design — the TEST session
    * says nothing there and the user answers by TAPPING, not by voice — so there
    * is no dead air to rescue.
    */
@@ -2321,6 +2467,10 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     if (!this.isConnected || this.isSessionEnding) return;
     if (this.deterministicBreathing) return;
     if (this.sessionPhase === "breathe") return;
+    // Phase 3 has no mic and is advanced by a "Done" button, so silence there
+    // is the user taking their time, not dead air — and a nudge that asks them
+    // to reply would point at a control that isn't on screen.
+    if (this.sessionPhase === "body") return;
     if (
       this.consecutiveSilenceNudges >=
       SamsaraRealtimeService.MAX_CONSECUTIVE_SILENCE_NUDGES

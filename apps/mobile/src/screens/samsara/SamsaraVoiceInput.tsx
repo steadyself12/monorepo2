@@ -96,6 +96,7 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     setUserName,
     setVariant,
     startBreathing,
+    advanceRelaxation,
     beginUserTurn,
     commitUserTurn,
     cancelUserTurn,
@@ -255,6 +256,11 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // net for the case where breathing bails out and the session advances anyway.
   const showPhaseLabel =
     isTest && (hasBegunBreathing || state.sessionPhase !== "breathe");
+  // TEST variant, Phase 3: the relaxation is paced by the USER, one place at a
+  // time. There is no mic, so this button is the only way forward — shown for
+  // the whole phase, and disabled while Samsara is still speaking so a tap
+  // can't cut her off mid-instruction.
+  const isRelaxation = isTest && state.sessionPhase === "body";
   const phaseLabel = SESSION_PHASE_LABELS[state.sessionPhase];
 
   // Resolve the mic button's visual mode. Disabled until the session is live;
@@ -364,6 +370,12 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     setHasBegunBreathing(true);
     startBreathing();
   }, [startBreathing]);
+
+  // TEST variant, Phase 3: the user finished the relaxation point they were
+  // given. There is no mic here — this tap is what asks for the next one.
+  const handleRelaxationDone = useCallback(() => {
+    advanceRelaxation();
+  }, [advanceRelaxation]);
 
   const handleCantSpeak = useCallback(() => {
     disconnect();
@@ -557,6 +569,18 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
             // Larger than the live session's: there it sits under the mic
             // button, here it stands alone and carries the signal by itself.
             scale={1.6}
+          />
+        )}
+
+        {/* TEST variant, Phase 3: "Done" paces the relaxation — one tap per
+            place, and the last one moves the session into Phase 4. */}
+        {isRelaxation && (
+          <Button
+            label="Done"
+            variant="filled"
+            onPress={handleRelaxationDone}
+            disabled={state.isSpeaking}
+            fullWidth
           />
         )}
 

@@ -29,6 +29,12 @@ export interface UseSamsaraRealtimeReturn {
   setVariant: (variant: SamsaraPromptVariant) => void;
   /** TEST variant: user tapped "Let's regulate together" to begin breathing. */
   startBreathing: () => void;
+  /**
+   * TEST variant, Phase 3: user tapped "Done" on the relaxation point they were
+   * just given. Speaks the next one (or the closing line). Phase 3 has no
+   * microphone, so this is the only thing that advances it.
+   */
+  advanceRelaxation: () => void;
   getRemainingTime: () => number;
   // Push-to-talk: hold the speak button to capture audio, release to send.
   beginUserTurn: () => void;
@@ -307,6 +313,10 @@ export const useSamsaraRealtime = (
     samsaraRealtimeService.startBreathingNow();
   }, []);
 
+  const advanceRelaxation = useCallback(() => {
+    samsaraRealtimeService.advanceRelaxation();
+  }, []);
+
   const getRemainingTime = useCallback(() => {
     return samsaraRealtimeService.getRemainingTime();
   }, []);
@@ -337,6 +347,7 @@ export const useSamsaraRealtime = (
     setUserName,
     setVariant,
     startBreathing,
+    advanceRelaxation,
     getRemainingTime,
     beginUserTurn,
     commitUserTurn,
