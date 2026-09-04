@@ -44,6 +44,14 @@ import type { VoiceButtonMode, StatusMode } from "./VoiceStatus";
 // Maximum time user can spend on helpline screen before session ends (10 seconds)
 const HELPLINE_TIMEOUT_MS = 10000;
 
+// Phase 4's budget, in seconds. Mirrors REFRAME_BUDGET_MS in
+// samsaraRealtimeService — the service owns the clock; this is only how the arc
+// is scaled from the seconds it publishes.
+const REFRAME_BUDGET_SECONDS = 60;
+// The floor under the rant: the send is locked for the first 30 seconds.
+// Mirrors REFRAME_MIN_MS in samsaraRealtimeService, which explains why.
+const REFRAME_MIN_SECONDS = 30;
+
 // Inhale ambient bed: a very-low-volume looping background sound played ONLY
 // while the orb is expanding (breathingPhase === "inhale"). It is cut the
 // instant the hold begins: the hold carries its spoken "Hold" cue and nothing
@@ -96,6 +104,7 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     setUserName,
     setVariant,
     startBreathing,
+    skipToReframe,
     advanceRelaxation,
     beginUserTurn,
     commitUserTurn,
@@ -108,15 +117,15 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // available synchronously on first render.
   const { profile } = useUser();
 
-  // TEST variant: set once the user taps into breathing, which reveals the mic.
-  const [hasBegunBreathing, setHasBegunBreathing] = useState(false);
-
   // Helpline modal state
   const [showHelpline, setShowHelpline] = useState(false);
   const helplineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Push-to-talk state
-  const [isHolding, setIsHolding] = useState(false);
+  // Whether the mic is open and capturing the user's turn. Set by BOTH input
+  // modes — hold-to-speak (down/up) and Phase 4's tap-to-toggle — because
+  // everything downstream (button visual, status line, orb) only cares that a
+  // turn is being recorded, not how the finger is behaving.
+  const [isCapturing, setIsCapturing] = useState(false);
   const pressStartRef = useRef<number>(0);
   const HOLD_MIN_MS = 250; // Ignore accidental taps
 
@@ -146,21 +155,56 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // Whether the speak button is interactive (only once the session is live)
   const canSpeak = state.status === SessionStatus.ACTIVE;
 
-  // Hold-to-speak handlers
-  const handlePressIn = useCallback(() => {
-    if (!canSpeak) return;
+  // TEST variant extras: the phase indicator, the tap-to-breathe control, and
+  // Phase 4's clock. Declared HERE, above the turn handlers, because those
+  // handlers close over the floor below — see canSendRecording.
+  const isTest = variant === "test";
+
+  // TEST variant, Phase 4: the reframe is A MINUTE to say what is wrong, not an
+  // open conversation — and the clock starts when they take the mic, not when
+  // the phase opens. The remaining time is drawn as a depleting arc around the
+  // button and printed under it, and the mic stops being offered when it runs
+  // out (the service gate does that — see phaseAllowsMic).
+  //
+  // null outside Phase 4, which is also how the arc is switched off.
+  const reframeSecondsLeft = isTest ? state.reframeSecondsLeft : null;
+  // Phase 4 takes its turn by TAPPING (start) and tapping again (send); every
+  // other phase is hold-to-speak. See handleToggleCapture for why.
+  const isTapToTalk = isTest && state.sessionPhase === "reframe";
+  // THE FLOOR under the rant: until 30 seconds of the minute have gone, the
+  // recording cannot be sent. Derived from the SAME published clock as the
+  // countdown rather than timed separately, so the number on screen and the
+  // moment the button unlocks can never disagree.
+  const secondsUntilCanSend =
+    reframeSecondsLeft === null
+      ? 0
+      : Math.max(
+          0,
+          reframeSecondsLeft - (REFRAME_BUDGET_SECONDS - REFRAME_MIN_SECONDS),
+        );
+  const canSendRecording = secondsUntilCanSend === 0;
+
+  // Start capturing. Shared by both input modes — what differs is only what
+  // ENDS the turn: a release, or a second tap.
+  const startCapture = useCallback(() => {
     pressStartRef.current = Date.now();
-    setIsHolding(true);
+    setIsCapturing(true);
     setHasInteracted(true);
-    // Barge-in: a new hold cancels any pending "thinking" state.
+    // Barge-in: a new turn cancels any pending "thinking" state.
     setIsProcessing(false);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     beginUserTurn();
-  }, [canSpeak, beginUserTurn]);
+  }, [beginUserTurn]);
+
+  // Hold-to-speak handlers (every phase except the reframe).
+  const handlePressIn = useCallback(() => {
+    if (!canSpeak) return;
+    startCapture();
+  }, [canSpeak, startCapture]);
 
   const handlePressOut = useCallback(() => {
     if (!canSpeak) return;
-    setIsHolding(false);
+    setIsCapturing(false);
     const heldMs = Date.now() - pressStartRef.current;
     if (heldMs >= HOLD_MIN_MS) {
       commitUserTurn();
@@ -170,6 +214,32 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
       cancelUserTurn();
     }
   }, [canSpeak, commitUserTurn, cancelUserTurn]);
+
+  // TAP-TO-TOGGLE, Phase 4 only. The reframe is a MINUTE of talking, and a
+  // minute with a thumb pinned to the screen is its own small stress — so here
+  // one tap opens the mic and the next one sends it. Every other phase asks for
+  // a sentence or two and stays hold-to-speak, where a turn cannot be left open
+  // by accident.
+  //
+  // No HOLD_MIN_MS guard on this path: a tap is not something you do by
+  // accident on the way past, and the service still discards a turn too short
+  // to contain speech (MIN_USER_TURN_MS in commitUserTurn).
+  const handleToggleCapture = useCallback(() => {
+    if (!canSpeak) return;
+    if (isCapturing) {
+      // The floor. The button is disabled through this window so the tap should
+      // never arrive; refusing it here too means the rule lives with the action
+      // rather than only in whether a control was pressable.
+      if (!canSendRecording) return;
+      setIsCapturing(false);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      commitUserTurn();
+      // The user's audio is committed; show "Processing" until Samsara speaks.
+      setIsProcessing(true);
+      return;
+    }
+    startCapture();
+  }, [canSpeak, isCapturing, canSendRecording, startCapture, commitUserTurn]);
 
   // Samsara started speaking → we're no longer in the "thinking" gap.
   useEffect(() => {
@@ -234,13 +304,15 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   const isConnecting = state.status === SessionStatus.CONNECTING;
   const isActive = isListening || isConnecting || state.isSpeaking;
 
-  // TEST variant extras: the phase indicator + the tap-to-breathe control.
-  const isTest = variant === "test";
   // The TEST variant's FIRST screen: Samsara is silent and simply waits. The
   // user cannot reply by voice — they tap "Let's regulate together", which is
   // what makes her greet them, and the breathing follows straight after.
+  //
+  // The commitment is the SERVICE's (state.breathingCommitted), not a local
+  // flag set on press: an optimistic flag hid this button on taps the service
+  // then dropped, leaving a screen with no button, no mic and nothing running.
   const isTestIntro =
-    isTest && !hasBegunBreathing && state.sessionPhase === "breathe";
+    isTest && !state.breathingCommitted && state.sessionPhase === "breathe";
   // Whether the microphone is offered at all. The TEST session hides it through
   // "breathe" (the intro is answered by tapping, and the AI is muted for the
   // deterministic program) and through "body" (the relaxation is a monologue
@@ -255,25 +327,100 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // gentle invitation into a progress bar. The sessionPhase check is a safety
   // net for the case where breathing bails out and the session advances anyway.
   const showPhaseLabel =
-    isTest && (hasBegunBreathing || state.sessionPhase !== "breathe");
+    isTest && (state.breathingCommitted || state.sessionPhase !== "breathe");
   // TEST variant, Phase 3: the relaxation is paced by the USER, one place at a
-  // time. There is no mic, so this button is the only way forward — shown for
-  // the whole phase, and disabled while Samsara is still speaking so a tap
-  // can't cut her off mid-instruction.
-  const isRelaxation = isTest && state.sessionPhase === "body";
+  // time. There is no mic, so this button is the only way forward — and it is
+  // labelled with the PLACE she just gave them, phrased as the thing they have
+  // done ("Relaxed Shoulders"), so the tap confirms the release instead of
+  // dismissing a step. Disabled while she is still speaking so a tap can't cut
+  // her off mid-instruction.
+  //
+  // relaxationPoint is null when there is nothing to confirm — outside Phase 3
+  // and during her closing summary, which the app paces itself — so the button
+  // simply isn't rendered then.
+  const relaxationLabel = isTest ? state.relaxationPoint : null;
+
+  // The time is gone. The service already refuses to open the mic here
+  // (phaseAllowsMic), so the button must stop offering it — in tap-to-toggle a
+  // press the service refuses would otherwise leave the button showing
+  // "recording" with nothing recording. A turn already OPEN keeps its button:
+  // that tap is how it gets sent, and the service never cuts off a turn in
+  // flight (see sessionEndBlockedReason).
+  const micDisabled = !canSpeak || (reframeSecondsLeft === 0 && !isCapturing);
+  // Presses are also refused while the floor holds — but NOT via micDisabled,
+  // which drives buttonMode and would grey the button out. Mid-rant the button
+  // must go on looking like a recording in progress, because it is one; it is
+  // only unpressable. See MicrophoneButton: `disabled` gates the press,
+  // `mode` carries the look.
+  const micPressLocked =
+    micDisabled || (isTapToTalk && isCapturing && !canSendRecording);
+
+  // The reframe swaps hold-to-speak for tap-to-toggle. A gesture that changes
+  // mid-session has to be taught again, so the instructional prompt comes back
+  // for Phase 4 (it is suppressed after the user's first turn) and goes away
+  // once they have used the new one.
+  useEffect(() => {
+    if (isTapToTalk) setHasInteracted(false);
+  }, [isTapToTalk]);
+
+  // THE RANT ENDS ITSELF. At 0 the turn is committed for the user rather than
+  // left open: the budget is the point of Phase 4, and a recording that runs on
+  // past it is either lost or lands as a wall of audio she has to answer at
+  // once. The service refuses new turns at 0 (phaseAllowsMic); this is the
+  // other half — closing the one already in flight.
+  useEffect(() => {
+    if (!isTapToTalk || !isCapturing) return;
+    if (reframeSecondsLeft !== 0) return;
+    setIsCapturing(false);
+    commitUserTurn();
+    setIsProcessing(true);
+  }, [isTapToTalk, isCapturing, reframeSecondsLeft, commitUserTurn]);
+  const countdownProgress =
+    reframeSecondsLeft === null
+      ? undefined
+      : reframeSecondsLeft / REFRAME_BUDGET_SECONDS;
+  // The number under the microphone. The arc alone says "some time is going";
+  // the digits say how much, which is what lets someone pace a rant rather than
+  // be surprised by its end.
+  //
+  // BEFORE the first tap it reads as the whole budget, unmoving — the offer,
+  // not a clock already running. It starts counting on the tap that starts the
+  // recording (the service owns that clock — see reframeBudgetStartMs).
+  const countdownLabel =
+    reframeSecondsLeft === null
+      ? null
+      : `${Math.floor(reframeSecondsLeft / 60)}:${String(
+          reframeSecondsLeft % 60,
+        ).padStart(2, "0")}`;
+  // The caption under the digits, in the four states Phase 4 has: waiting to
+  // start, recording under the floor, recording free to send, and spent.
+  const countdownCaption =
+    reframeSecondsLeft === null
+      ? null
+      : isCapturing
+        ? canSendRecording
+          ? "Tap again when you're done"
+          : "Say something for 30 seconds minimum"
+        : reframeSecondsLeft === 0
+          ? "That's your time — she's answering now"
+          : "Say something for 30 seconds minimum";
   const phaseLabel = SESSION_PHASE_LABELS[state.sessionPhase];
 
   // Resolve the mic button's visual mode. Disabled until the session is live;
-  // purple while holding; pulsing accent ring while Samsara speaks; otherwise
-  // the idle white button (covers the post-commit "thinking" gap too). During
-  // the deterministic breathing program the live AI is muted — force idle so
-  // no "processing" ring shows.
-  const buttonMode: VoiceButtonMode = !canSpeak
+  // filled while recording — GREY until Phase 4's 30-second floor is cleared,
+  // purple once the turn can actually be sent, so the colour change IS the
+  // signal that tapping now does something; pulsing accent ring while Samsara
+  // speaks; otherwise the idle white button (which covers the post-commit
+  // "thinking" gap too). During the deterministic breathing program the live AI
+  // is muted — force idle so no "processing" ring shows.
+  const buttonMode: VoiceButtonMode = micDisabled
     ? "disabled"
     : state.breathingActive
       ? "idle"
-      : isHolding
-        ? "holding"
+      : isCapturing
+        ? isTapToTalk && !canSendRecording
+          ? "holdingLocked"
+          : "holding"
         : state.isSpeaking
           ? "speaking"
           : isProcessing
@@ -294,7 +441,7 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
     statusMode = "processing";
   } else if (state.isSpeaking) {
     statusMode = "speaking";
-  } else if (isHolding) {
+  } else if (isCapturing) {
     statusMode = "listening";
   } else if (isProcessing) {
     statusMode = "processing";
@@ -367,9 +514,16 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
   // Hands straight to the deterministic controller (same path the live "yes"
   // takes), so the AI is muted and the scripted clips drive the orb.
   const handleRegulate = useCallback(() => {
-    setHasBegunBreathing(true);
+    // Nothing local to set: the button follows state.breathingCommitted, which
+    // the service raises only once it has actually taken the tap.
     startBreathing();
   }, [startBreathing]);
+
+  // DEV ONLY: jump to Phase 4. Phase 4 sits behind ~4 minutes of scripted
+  // audio, which is a long way to walk for every change made to it.
+  const handleSkipToReframe = useCallback(() => {
+    skipToReframe();
+  }, [skipToReframe]);
 
   // TEST variant, Phase 3: the user finished the relaxation point they were
   // given. There is no mic here — this tap is what asks for the next one.
@@ -477,13 +631,31 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
           pt="default"
           mb="xl"
         >
-          <IconButton
-            icon={<PhoneIcon color={colors.text.tertiary} />}
-            variant="ghost"
-            size="medium"
-            onPress={handleHelp}
-            accessibilityLabel="Help"
-          />
+          <Row align="center">
+            <IconButton
+              icon={<PhoneIcon color={colors.text.tertiary} />}
+              variant="ghost"
+              size="medium"
+              onPress={handleHelp}
+              accessibilityLabel="Help"
+            />
+
+            {/* DEV ONLY. Skips to Phase 4 so the reframe can be worked on
+                without sitting through the four minutes in front of it.
+                __DEV__ compiles it out of a release build, and the service
+                method it calls is gated the same way — two locks, because a
+                "skip the therapy" button reaching a user would be worse than
+                the inconvenience it saves. */}
+            {__DEV__ && isTest && (
+              <IconButton
+                icon={<Text style={styles.devSkipLabel}>P4</Text>}
+                variant="ghost"
+                size="medium"
+                onPress={handleSkipToReframe}
+                accessibilityLabel="Dev: skip to Phase 4"
+              />
+            )}
+          </Row>
 
           {/* TEST variant: where the user is in the session. Sits between the
               two header icons (both 48pt, so it lands centred) rather than near
@@ -523,7 +695,7 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
           // swirling as if it were listening to the live AI. The session stays
           // ACTIVE while breathing, so without this gate isActive would keep
           // the wisps swirling through the breath.
-          isListening={!state.breathingActive && (isActive || isHolding)}
+          isListening={!state.breathingActive && (isActive || isCapturing)}
           size={getResponsiveOrbSize()}
           breathingPhase={state.breathingActive ? state.breathingPhase : null}
           breathingCount={state.breathingActive ? state.breathingCount : 0}
@@ -536,24 +708,55 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
       <Flex align="center" px="default" pt="default" pb="sm" gap="md">
         {showMic ? (
           <>
+            {/* MicrophoneButton ignores onPressIn/onPressOut when onPress is
+                set, so the two modes are passed exclusively rather than
+                relying on that. */}
             <MicrophoneButton
               mode={buttonMode}
-              disabled={!canSpeak}
-              onPressIn={handlePressIn}
-              onPressOut={handlePressOut}
+              disabled={micPressLocked}
+              onPress={isTapToTalk ? handleToggleCapture : undefined}
+              onPressIn={isTapToTalk ? undefined : handlePressIn}
+              onPressOut={isTapToTalk ? undefined : handlePressOut}
+              countdownProgress={countdownProgress}
               accessibilityLabel={
-                state.isSpeaking
-                  ? "Hold to interrupt Samsara and speak"
-                  : "Hold to speak to Samsara, release to send"
+                isTapToTalk
+                  ? isCapturing
+                    ? canSendRecording
+                      ? "Stop recording and send to Samsara"
+                      : `Recording — you can send in ${secondsUntilCanSend} seconds`
+                    : "Tap to start talking to Samsara"
+                  : state.isSpeaking
+                    ? "Hold to interrupt Samsara and speak"
+                    : "Hold to speak to Samsara, release to send"
               }
             />
+
+            {/* Phase 4 only: the boundary in words and digits, not just as a
+                shrinking arc. */}
+            {countdownLabel && (
+              <Flex align="center" gap="xxs">
+                <Text
+                  style={[
+                    styles.countdown,
+                    isCapturing && styles.countdownLive,
+                  ]}
+                >
+                  {countdownLabel}
+                </Text>
+                <Text style={styles.reframeNote}>{countdownCaption}</Text>
+              </Flex>
+            )}
 
             {/* The status line is part of the mic affordance ("Hold to
                 speak..."), so it goes with it — otherwise a mic-less phase
                 would tell the user to hold a button that isn't there. */}
             <VoiceStatusLine
               mode={statusMode}
-              promptText="Hold to speak, release to send"
+              promptText={
+                isTapToTalk
+                  ? "Tap to start, tap again when you're done"
+                  : "Hold to speak, release to send"
+              }
             />
           </>
         ) : (
@@ -572,11 +775,11 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
           />
         )}
 
-        {/* TEST variant, Phase 3: "Done" paces the relaxation — one tap per
-            place, and the last one moves the session into Phase 4. */}
-        {isRelaxation && (
+        {/* TEST variant, Phase 3: the user confirms each place by name — one
+            tap per place, and the last one moves the session into Phase 4. */}
+        {relaxationLabel && (
           <Button
-            label="Done"
+            label={relaxationLabel}
             variant="filled"
             onPress={handleRelaxationDone}
             disabled={state.isSpeaking}
@@ -593,7 +796,10 @@ export const SamsaraVoiceInput: React.FC<SamsaraVoiceInputProps> = ({
             label="Let's regulate together"
             variant="filled"
             onPress={handleRegulate}
-            disabled={!isActive}
+            // Gated on READY, not on isActive. isActive includes CONNECTING,
+            // and a tap there reaches a socket that cannot carry it — which is
+            // how this screen used to strand people. See SamsaraVoiceState.
+            disabled={!state.isReady}
             fullWidth
           />
         )}
@@ -645,6 +851,31 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     letterSpacing: 1.4,
     textTransform: "uppercase",
+  },
+  // The dev-only skip button's label. Deliberately plain and a little ugly —
+  // it should never be mistaken for product chrome.
+  devSkipLabel: {
+    color: colors.text.tertiary,
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  // Phase 4's countdown. Large enough to read without looking for it, quiet
+  // until it is actually running — a clock that shouts before it has started
+  // would make the pause before speaking feel like part of the deadline.
+  countdown: {
+    color: colors.text.tertiary,
+    fontSize: 28,
+    fontVariant: ["tabular-nums"],
+    letterSpacing: 1,
+  },
+  countdownLive: {
+    color: colors.text.primary,
+  },
+  // The caption under the digits: context, not an instruction.
+  reframeNote: {
+    color: colors.text.tertiary,
+    fontSize: 12,
+    textAlign: "center",
   },
 });
 

@@ -1,16 +1,14 @@
 /**
- * GreenAuroraBackground
+ * PurpleAuroraBackground
  *
  * Full-screen background for the affirmations practice (everything after
- * "Begin"). BLACK is the main colour — an aurora-green light rises from the
+ * "Begin"). BLACK is the main colour — an aurora-purple light rises from the
  * BOTTOM of the screen and fades out well before the top, so affirmation words
  * float directly on it with no card behind them and keep their contrast.
  *
- * The green is `colors.secondary.green` (#3DC754), which the design system
- * already designates for affirmations ("taken from the logo's green so the
- * exercise ties back to the brand mark") — so this reads as the same exercise,
- * not a new theme. It replaces PurpleGradientBackground on this screen only;
- * every other screen keeps the purple.
+ * The purple is `colors.accent.purple` (#A38DF2) — the affirmations accent,
+ * used for this exercise's icon, card tint and the italic completing word — so
+ * the practice screen reads as the same exercise the user just started.
  *
  * Built from four stacked layers rather than one gradient, because a single
  * radial glow reads as a symmetrical spotlight — the aurora feel comes from the
@@ -19,7 +17,7 @@
  *  - LAYER 2 rise: a wide, shallow ellipse hung off the bottom edge — the
  *    ambient wash of light coming up from below.
  *  - LAYER 3 core: a tighter, brighter ellipse at the very bottom, in a lighter
- *    green, so the light has a hot centre where it meets the edge instead of
+ *    purple, so the light has a hot centre where it meets the edge instead of
  *    being uniformly dim.
  *  - LAYERS 4/5 drift: two faint, off-centre glows at different heights (one
  *    low-left, one higher-right). These are what stop it looking like a
@@ -39,12 +37,12 @@ import { StyleSheet } from "react-native";
 import Svg, { Defs, RadialGradient, Stop, Rect, Ellipse } from "react-native-svg";
 import { colors } from "../primitives";
 
-// The affirmations green, plus a lighter tint for the hot core where the light
+// The affirmations purple, plus a lighter tint for the hot core where the light
 // meets the bottom edge. Kept in one place so the whole glow shifts together.
-const GREEN = colors.secondary.green; // #3DC754
-const GREEN_BRIGHT = "#6FE58C";
+const PURPLE = colors.accent.purple; // #A38DF2
+const PURPLE_BRIGHT = "#C7B6FF";
 
-export const GreenAuroraBackground: React.FC = () => (
+export const PurpleAuroraBackground: React.FC = () => (
   <Svg
     width="100%"
     height="100%"
@@ -55,27 +53,27 @@ export const GreenAuroraBackground: React.FC = () => (
     <Defs>
       {/* Each gradient fades to fully transparent so the black base shows
           through and the layers add light rather than painting over it. */}
-      <RadialGradient id="greenAuroraRise" cx="50%" cy="50%" r="50%">
-        <Stop offset="0%" stopColor={GREEN} stopOpacity="0.34" />
-        <Stop offset="45%" stopColor={GREEN} stopOpacity="0.15" />
+      <RadialGradient id="purpleAuroraRise" cx="50%" cy="50%" r="50%">
+        <Stop offset="0%" stopColor={PURPLE} stopOpacity="0.34" />
+        <Stop offset="45%" stopColor={PURPLE} stopOpacity="0.15" />
         <Stop offset="75%" stopColor="#14512A" stopOpacity="0.06" />
         <Stop offset="100%" stopColor="#000000" stopOpacity="0" />
       </RadialGradient>
 
-      <RadialGradient id="greenAuroraCore" cx="50%" cy="50%" r="50%">
-        <Stop offset="0%" stopColor={GREEN_BRIGHT} stopOpacity="0.40" />
-        <Stop offset="40%" stopColor={GREEN} stopOpacity="0.22" />
-        <Stop offset="100%" stopColor={GREEN} stopOpacity="0" />
+      <RadialGradient id="purpleAuroraCore" cx="50%" cy="50%" r="50%">
+        <Stop offset="0%" stopColor={PURPLE_BRIGHT} stopOpacity="0.40" />
+        <Stop offset="40%" stopColor={PURPLE} stopOpacity="0.22" />
+        <Stop offset="100%" stopColor={PURPLE} stopOpacity="0" />
       </RadialGradient>
 
-      <RadialGradient id="greenAuroraDriftLow" cx="50%" cy="50%" r="50%">
-        <Stop offset="0%" stopColor={GREEN} stopOpacity="0.16" />
-        <Stop offset="100%" stopColor={GREEN} stopOpacity="0" />
+      <RadialGradient id="purpleAuroraDriftLow" cx="50%" cy="50%" r="50%">
+        <Stop offset="0%" stopColor={PURPLE} stopOpacity="0.16" />
+        <Stop offset="100%" stopColor={PURPLE} stopOpacity="0" />
       </RadialGradient>
 
-      <RadialGradient id="greenAuroraDriftHigh" cx="50%" cy="50%" r="50%">
-        <Stop offset="0%" stopColor={GREEN} stopOpacity="0.09" />
-        <Stop offset="100%" stopColor={GREEN} stopOpacity="0" />
+      <RadialGradient id="purpleAuroraDriftHigh" cx="50%" cy="50%" r="50%">
+        <Stop offset="0%" stopColor={PURPLE} stopOpacity="0.09" />
+        <Stop offset="100%" stopColor={PURPLE} stopOpacity="0" />
       </RadialGradient>
     </Defs>
 
@@ -85,7 +83,7 @@ export const GreenAuroraBackground: React.FC = () => (
     {/* 2. Ambient rise: wide and shallow, centre pushed just past the bottom
            edge so only its upper half is on screen and the light appears to
            come from below the frame. */}
-    <Ellipse cx="50" cy="104" rx="82" ry="54" fill="url(#greenAuroraRise)" />
+    <Ellipse cx="50" cy="104" rx="82" ry="54" fill="url(#purpleAuroraRise)" />
 
     {/* 4/5. Off-centre drifts, under the core so the core stays the brightest
             point. Different heights and sizes = no mirror symmetry.
@@ -93,11 +91,11 @@ export const GreenAuroraBackground: React.FC = () => (
             a tall phone crops to roughly x 27..73, so glows placed near the
             viewBox edges would be almost entirely off-screen. These sit inside
             the visible band on purpose. */}
-    <Ellipse cx="33" cy="88" rx="34" ry="30" fill="url(#greenAuroraDriftLow)" />
-    <Ellipse cx="70" cy="74" rx="28" ry="26" fill="url(#greenAuroraDriftHigh)" />
+    <Ellipse cx="33" cy="88" rx="34" ry="30" fill="url(#purpleAuroraDriftLow)" />
+    <Ellipse cx="70" cy="74" rx="28" ry="26" fill="url(#purpleAuroraDriftHigh)" />
 
     {/* 3. Hot core at the bottom edge, drawn last so it reads as the source. */}
-    <Ellipse cx="50" cy="101" rx="46" ry="27" fill="url(#greenAuroraCore)" />
+    <Ellipse cx="50" cy="101" rx="46" ry="27" fill="url(#purpleAuroraCore)" />
   </Svg>
 );
 
@@ -112,4 +110,4 @@ const styles = StyleSheet.create({
   },
 });
 
-export default GreenAuroraBackground;
+export default PurpleAuroraBackground;

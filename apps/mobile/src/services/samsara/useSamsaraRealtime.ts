@@ -27,14 +27,24 @@ export interface UseSamsaraRealtimeReturn {
   setUserName: (name: string | null) => void;
   /** Choose the session script ("test" = breathing-first). Before connect. */
   setVariant: (variant: SamsaraPromptVariant) => void;
-  /** TEST variant: user tapped "Let's regulate together" to begin breathing. */
-  startBreathing: () => void;
+  /**
+   * TEST variant: user tapped "Let's regulate together" to begin breathing.
+   * Returns whether the tap was accepted (started, or latched until the session
+   * is ready). The screen does not need the answer — `state.breathingCommitted`
+   * carries it — but a caller that wants to act on a redundant tap can use it.
+   */
+  startBreathing: () => boolean;
   /**
    * TEST variant, Phase 3: user tapped "Done" on the relaxation point they were
    * just given. Speaks the next one (or the closing line). Phase 3 has no
    * microphone, so this is the only thing that advances it.
    */
   advanceRelaxation: () => void;
+  /**
+   * DEV ONLY: jump straight to Phase 4 (Reframe), skipping everything before
+   * it. No-op in a release build — see skipToReframe in the service.
+   */
+  skipToReframe: () => void;
   getRemainingTime: () => number;
   // Push-to-talk: hold the speak button to capture audio, release to send.
   beginUserTurn: () => void;
@@ -60,6 +70,10 @@ export const useSamsaraRealtime = (
     breathingTotal: 0,
     breathingPhaseDurationMs: 0,
     sessionPhase: "breathe",
+    relaxationPoint: null,
+    reframeSecondsLeft: null,
+    isReady: false,
+    breathingCommitted: false,
   });
 
   const isConnectedRef = useRef(false);
@@ -106,9 +120,33 @@ export const useSamsaraRealtime = (
               };
         });
       },
+      onReadyChange: (isReady) => {
+        setState((prev) => (prev.isReady === isReady ? prev : { ...prev, isReady }));
+      },
+      onBreathingCommittedChange: (breathingCommitted) => {
+        setState((prev) =>
+          prev.breathingCommitted === breathingCommitted
+            ? prev
+            : { ...prev, breathingCommitted },
+        );
+      },
       onSessionPhaseChange: (sessionPhase) => {
         setState((prev) =>
           prev.sessionPhase === sessionPhase ? prev : { ...prev, sessionPhase },
+        );
+      },
+      onRelaxationPointChange: (relaxationPoint) => {
+        setState((prev) =>
+          prev.relaxationPoint === relaxationPoint
+            ? prev
+            : { ...prev, relaxationPoint },
+        );
+      },
+      onReframeRemainingChange: (reframeSecondsLeft) => {
+        setState((prev) =>
+          prev.reframeSecondsLeft === reframeSecondsLeft
+            ? prev
+            : { ...prev, reframeSecondsLeft },
         );
       },
       onBreathingPhaseChange: (
@@ -309,8 +347,13 @@ export const useSamsaraRealtime = (
     samsaraRealtimeService.setVariant(variant);
   }, []);
 
-  const startBreathing = useCallback(() => {
-    samsaraRealtimeService.startBreathingNow();
+  const startBreathing = useCallback(
+    () => samsaraRealtimeService.startBreathingNow(),
+    [],
+  );
+
+  const skipToReframe = useCallback(() => {
+    samsaraRealtimeService.skipToReframe();
   }, []);
 
   const advanceRelaxation = useCallback(() => {
@@ -347,6 +390,7 @@ export const useSamsaraRealtime = (
     setUserName,
     setVariant,
     startBreathing,
+    skipToReframe,
     advanceRelaxation,
     getRemainingTime,
     beginUserTurn,

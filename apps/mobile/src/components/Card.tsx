@@ -71,7 +71,7 @@ const toolGradients: Record<CardTool, { colors: string[]; start: { x: number; y:
     end: { x: 1, y: 1 },
   },
   meditation: {
-    colors: [colors.gradientA.purple.start, colors.gradientA.purple.end],
+    colors: [colors.gradientA.green.start, colors.gradientA.green.end],
     start: { x: 0, y: 0 },
     end: { x: 1, y: 1 },
   },
@@ -89,7 +89,7 @@ const toolGradients: Record<CardTool, { colors: string[]; start: { x: number; y:
 
 const toolTints: Record<CardTool, string> = {
   journalling: colors.tints.amber08,
-  meditation: colors.tints.purple08,
+  meditation: colors.tints.green08,
   breathing: colors.tints.blue08,
   reframe: colors.tints.orange08,
 };

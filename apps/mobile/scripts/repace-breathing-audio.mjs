@@ -1,5 +1,14 @@
 #!/usr/bin/env node
 /**
+ * UNUSED as of the switch to cue-only clips. Samsara no longer counts out loud:
+ * each phase clip is just "Breathe in" / "Hold" / "Breathe out", and the breath
+ * lengths are prescribed in breathingController's DEFAULT_478_PLAN (4/7/8s)
+ * rather than measured from audio. With no counts to place on a grid there is
+ * nothing here to do, and running this will ABORT on the token-count check
+ * (it expects a cue + N counts and will find only the cue).
+ *
+ * Kept for reference in case spoken counting ever comes back.
+ *
  * Re-pace the DETERMINISTIC breathing cue clips to an EXACT, uniform rhythm.
  *
  * Why this exists: render-breathing-audio.mjs asks marin (via the Realtime API)

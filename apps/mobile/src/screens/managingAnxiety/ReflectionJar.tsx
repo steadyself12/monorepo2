@@ -74,6 +74,8 @@ export const ReflectionJar: React.FC<ReflectionJarProps> = ({
     fetchEntries(100);
   }, [fetchEntries]);
 
+  // Copy before sorting — `sort` mutates in place, and `entries` is the array
+  // held in useJournal's state.
   const sorted = useMemo(
     () =>
       [...entries].sort(

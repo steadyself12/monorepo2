@@ -3,26 +3,31 @@
  *
  * Steps the user through 5 "I am …" affirmations over a calm purple gradient
  * background. For each one:
- *   1. The affirmation is shown with the completing word in a fancy green
+ *   1. The affirmation is shown with the completing word in a fancy purple
  *      italic (the "I am" prefix stays in the regular serif).
- *   2. The user holds the mic — the exact same hold-to-speak button Samsara
- *      uses (white → purple while held) — to record themselves reading it.
- *   3. On release, the recording stops and is played back to the user, then
- *      the words fade out → the next affirmation's words fade in. After the
- *      5th, the view fades into the completion screen. No submit button, no
- *      progress tabs, no recording indicator — the button turning purple is
- *      the only feedback. Pressing the mic during playback barge-ins and
- *      re-records the current affirmation instead of advancing.
+ *   2. The user TAPS the mic to start recording and taps again to stop — a
+ *      start/stop toggle, not hold-to-speak, so nobody has to keep a finger
+ *      down while reading the words aloud. It's Samsara's MicrophoneButton
+ *      driven in its tap-to-toggle mode: white when idle, purple and expanded
+ *      with a pulsing ring for as long as it is recording.
+ *   3. On the stop tap, the recording is played back to the user, then the
+ *      words fade out → the next affirmation's words fade in. After the 5th,
+ *      the view fades into the completion screen. No submit button and no
+ *      progress tabs — the button state and the line beneath it are the only
+ *      feedback. Tapping during playback barge-ins and re-records the current
+ *      affirmation instead of advancing.
  *
  * Recording uses expo-av's Audio.Recording (local only — no AI, no upload);
  * the exercise is tracked by count. Mic permission is requested on mount so
- * the first hold starts instantly.
+ * the first tap starts instantly. An open-ended recording can't run forever:
+ * MAX_RECORDING_MS auto-stops it exactly as a stop tap would, so a forgotten
+ * session ends itself instead of recording until the screen is closed.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Alert } from "react-native";
 import { Audio, AVPlaybackStatus } from "expo-av";
 import * as Haptics from "expo-haptics";
-import { GreenAuroraBackground } from "../../components/GreenAuroraBackground";
+import { PurpleAuroraBackground } from "../../components/PurpleAuroraBackground";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import {
   Screen,
@@ -44,7 +49,7 @@ import type { StatusMode, VoiceButtonMode } from "../samsara/VoiceStatus";
 // CONSTANTS
 // ============================================
 /** Each affirmation always begins with "I am"; the completing word is the
- *  part rendered in the fancy green italic. */
+ *  part rendered in the fancy purple italic. */
 const AFFIRMATION_PREFIX = "I am";
 const AFFIRMATIONS: string[] = [
   "enough",
@@ -57,6 +62,10 @@ const TOTAL_STEPS = AFFIRMATIONS.length; // 5 affirmations
 // Slow, calm cross-fade between affirmations — the words drift out and the
 // next ones drift in, unhurried.
 const FADE_MS = 1400;
+// Safety net for the start/stop toggle: with no finger held down, a user who
+// walks away would otherwise record indefinitely. Two minutes is far longer
+// than reading five words aloud, so this only ever catches the forgotten case.
+const MAX_RECORDING_MS = 120_000;
 
 // ============================================
 // TYPES
@@ -79,23 +88,23 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   onBackToPlan,
 }) => {
   const [index, setIndex] = useState(0);
-  // "idle" = not recording, "recording" = mic capture in progress (button held),
-  // "playing" = playing the user's recording back to them.
+  // "idle" = not recording, "recording" = mic capture in progress (started by a
+  // tap, ended by the next tap), "playing" = playing the recording back.
   const [recordState, setRecordState] = useState<
     "idle" | "recording" | "playing"
   >("idle");
   const [isComplete, setIsComplete] = useState(false);
-  // First voice interaction: until the user holds the mic once, the status line
-  // shows the instructional prompt; after that it shows the state animation
-  // (mirrors Samsara's VoiceStatusLine behavior).
-  const [hasInteracted, setHasInteracted] = useState(false);
 
   const recordingRef = useRef<Audio.Recording | null>(null);
   const playbackRef = useRef<Audio.Sound | null>(null);
   const safetyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const permissionRef = useRef<boolean | null>(null);
-  // If the user releases before startAsync resolves, stop as soon as it starts.
-  const releasedRef = useRef(false);
+  // Auto-stop timer for MAX_RECORDING_MS.
+  const maxDurationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // True while startRecording is between prepare and start — a stop tap can
+  // land in that window, so it's remembered rather than dropped.
+  const startingRef = useRef(false);
+  const pendingStopRef = useRef(false);
   // Barge-in flag: set when the user re-records during playback, so the
   // playback's completion callback does NOT advance.
   const interruptedRef = useRef(false);
@@ -106,6 +115,8 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   useEffect(() => {
     return () => {
       if (safetyTimerRef.current) clearTimeout(safetyTimerRef.current);
+      if (maxDurationTimerRef.current)
+        clearTimeout(maxDurationTimerRef.current);
       const rec = recordingRef.current;
       if (rec) {
         rec.stopAndUnloadAsync().catch(() => {});
@@ -119,8 +130,8 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Request mic permission on mount so the first hold-to-record press starts
-  // instantly (the OS only prompts the first time; later calls are no-ops).
+  // Request mic permission on mount so the first record tap starts instantly
+  // (the OS only prompts the first time; later calls are no-ops).
   useEffect(() => {
     (async () => {
       try {
@@ -153,14 +164,22 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   // the next affirmation once playback finishes (the keyed words
   // Animated.View cross-fades slowly to the next one).
   const stopAndPlayback = useCallback(async () => {
+    // Claim the recording up front: a second stop tap (or the auto-stop timer
+    // firing as the user taps) then finds nothing and returns, instead of
+    // stopping twice and advancing twice.
+    const rec = recordingRef.current;
+    recordingRef.current = null;
+    if (!rec) return;
+
+    if (maxDurationTimerRef.current) {
+      clearTimeout(maxDurationTimerRef.current);
+      maxDurationTimerRef.current = null;
+    }
+
     let uri: string | null = null;
     try {
-      const rec = recordingRef.current;
-      if (rec) {
-        await rec.stopAndUnloadAsync();
-        uri = rec.getURI();
-        recordingRef.current = null;
-      }
+      await rec.stopAndUnloadAsync();
+      uri = rec.getURI();
     } catch (e) {
       if (__DEV__) console.warn("[Affirmations] stop failed:", e);
     } finally {
@@ -219,10 +238,11 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
     }
   }, [advance]);
 
-  // Hold-to-record: press starts capture, release stops + plays back.
-  const handlePressIn = useCallback(async () => {
-    releasedRef.current = false;
-    setHasInteracted(true);
+  // Start capture. Called by the first tap, and by a tap during playback
+  // (barge-in) to re-record the current affirmation.
+  const startRecording = useCallback(async () => {
+    pendingStopRef.current = false;
+    startingRef.current = true;
 
     // Barge-in: if a playback is in progress, stop it and prevent its
     // completion from advancing so the user can re-record this affirmation.
@@ -247,6 +267,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
       }
     }
     if (!permissionRef.current) {
+      startingRef.current = false;
       Alert.alert(
         "Microphone needed",
         "Please allow microphone access so you can record your affirmation.",
@@ -268,44 +289,62 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
       );
       await rec.startAsync();
       recordingRef.current = rec;
+      startingRef.current = false;
       setRecordState("recording");
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-      // If the user already released before startAsync resolved, finish now.
-      if (releasedRef.current) {
+      // Nothing is being held down, so cap the take (see MAX_RECORDING_MS).
+      maxDurationTimerRef.current = setTimeout(() => {
+        maxDurationTimerRef.current = null;
+        void stopAndPlayback();
+      }, MAX_RECORDING_MS);
+      // A stop tap that landed while this was starting up: honour it now.
+      if (pendingStopRef.current) {
+        pendingStopRef.current = false;
         await stopAndPlayback();
       }
     } catch (e) {
+      startingRef.current = false;
       if (__DEV__) console.warn("[Affirmations] start failed:", e);
       Alert.alert("Recording failed", "Could not start recording. Try again.");
     }
   }, [stopAndPlayback]);
 
-  const handlePressOut = useCallback(async () => {
-    releasedRef.current = true;
+  // The one mic handler: tap to start, tap again to stop. Tapping during
+  // playback starts a fresh recording of the same affirmation (barge-in).
+  const handleMicPress = useCallback(() => {
     if (recordingRef.current) {
-      await stopAndPlayback();
+      void stopAndPlayback();
+      return;
     }
-    // Else: press released before the recording fully started. handlePressIn
-    // will see releasedRef and stop+playback once startAsync resolves.
-  }, [stopAndPlayback]);
+    if (startingRef.current) {
+      // Tapped twice faster than the recorder could spin up — remember the
+      // stop so startRecording can apply it the moment it's live.
+      pendingStopRef.current = true;
+      return;
+    }
+    void startRecording();
+  }, [startRecording, stopAndPlayback]);
 
-  // Mic button mode + status line — mirror Samsara. While holding it's the
-  // purple "holding" button; while playing back it reads as "speaking" (white
-  // button + accent ring + waveform), which fits audio playing.
+  // Mic button mode + status line. While recording it's the purple, expanded
+  // "holding" button (the capture look — here it's toggled, not held); while
+  // playing back it reads as "speaking" (white button + accent ring +
+  // waveform), which fits audio playing.
+  const isRecording = recordState === "recording";
   const buttonMode: VoiceButtonMode =
     recordState === "recording"
       ? "holding"
       : recordState === "playing"
         ? "speaking"
         : "idle";
+  // Idle always shows the instructional prompt, not the listening animation:
+  // with a start/stop toggle, "Listening…" while nothing is recording would be
+  // a lie, and the prompt is what tells the user to tap.
   const statusMode: StatusMode =
     recordState === "recording"
       ? "listening"
       : recordState === "playing"
         ? "speaking"
-        : hasInteracted
-          ? "listening"
-          : "prompt";
+        : "prompt";
 
   // ============================================
   // COMPLETION VIEW
@@ -313,7 +352,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   if (isComplete) {
     return (
       <Screen bgColor="black">
-        <GreenAuroraBackground />
+        <PurpleAuroraBackground />
         <Row align="center" justify="flex-end" px="default" py="xxs">
           <IconButton
             icon={<XMarkIcon />}
@@ -333,7 +372,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
             }}
           >
             <Box mb="lg">
-              <HeartIcon size={64} color={colors.secondary.green} />
+              <HeartIcon size={64} color={colors.accent.purple} />
             </Box>
             <Typography variant="h2" align="center">
               Session complete
@@ -373,7 +412,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
   // ============================================
   return (
     <Screen bgColor="black">
-      <GreenAuroraBackground />
+      <PurpleAuroraBackground />
 
       {/* Header: close (right) only — no nav tabs, no progress bar */}
       <Row align="center" justify="flex-end" px="default" py="xxs">
@@ -404,8 +443,8 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
             Read this aloud
           </Typography>
 
-          {/* "I am" + completing word in fancy green italic. Keyed by index so
-              each release cross-fades the words. */}
+          {/* "I am" + completing word in fancy purple italic. Keyed by index
+              so each finished take cross-fades the words. */}
           <Animated.View
             key={index}
             entering={FadeIn.duration(FADE_MS)}
@@ -416,7 +455,7 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
               {AFFIRMATION_PREFIX}{" "}
               <Typography
                 variant="h1-italic"
-                style={{ color: colors.secondary.green }}
+                style={{ color: colors.accent.purple }}
               >
                 {AFFIRMATIONS[index]}
               </Typography>
@@ -425,26 +464,37 @@ export const AffirmationsPractice: React.FC<AffirmationsPracticeProps> = ({
         </Animated.View>
       </Flex>
 
-      {/* Hold-to-record mic area — identical to Samsara's: the same
-          MicrophoneButton with the VoiceStatusLine beneath it. White →
-          purple while held; release stops the recording and fades onward. */}
+      {/* Start/stop mic area — Samsara's MicrophoneButton in tap-to-toggle
+          mode, with the VoiceStatusLine beneath it. Tap once and it turns
+          purple and stays that way, recording, until the next tap stops it and
+          plays the take back. */}
       <Flex align="center" px="default" pt="default" pb="sm" gap="md">
         <MicrophoneButton
           mode={buttonMode}
           disabled={false}
-          onPressIn={handlePressIn}
-          onPressOut={handlePressOut}
-          accessibilityLabel="Hold to record, release to send"
-          // Really expand while held, and show Samsara's expanding accent
-          // ring glowing outward while the user speaks.
+          onPress={handleMicPress}
+          accessibilityLabel={
+            isRecording ? "Stop recording" : "Start recording"
+          }
+          // Really expand while recording, and show Samsara's expanding accent
+          // ring glowing outward the whole time it's capturing.
           holdExpansion={1.28}
           glowOnHold
         />
 
-        <VoiceStatusLine
-          mode={statusMode}
-          promptText="Hold to record, release to send"
-        />
+        <VoiceStatusLine mode={statusMode} promptText="Tap to record" />
+
+        {/* The toggle's one weak spot: once recording starts there's nothing
+            on screen that says how to end it, since the status line is showing
+            the listening animation. Fixed height so the layout doesn't shift
+            when it appears. */}
+        <Box height={20} style={{ justifyContent: "center" }}>
+          {isRecording && (
+            <Typography variant="body-small" color="tertiary" align="center">
+              Tap again to stop
+            </Typography>
+          )}
+        </Box>
       </Flex>
 
       <HomeIndicator />

@@ -150,6 +150,40 @@ export interface SamsaraVoiceState {
    * live session leaves it at "breathe" and never displays it).
    */
   sessionPhase: SessionPhase;
+  /**
+   * Phase 3's confirm button label: the place Samsara has just asked them to
+   * soften, phrased as what they have DONE — "Relaxed Shoulders". The user taps
+   * the act itself rather than a generic "Done", so the tap reads as noticing
+   * the release rather than dismissing a step.
+   *
+   * null whenever there is nothing to confirm: outside Phase 3, and during her
+   * closing summary (which the app paces itself). The button follows this
+   * directly, so null is also what hides it.
+   */
+  relaxationPoint: string | null;
+  /**
+   * Phase 4's remaining seconds, counted down on the microphone. Phase 4 is a
+   * bounded minute to say what is wrong, not an open conversation, so the
+   * boundary is shown rather than sprung on them.
+   *
+   * null = not in Phase 4 (nothing to show). 0 = the minute is spent, which is
+   * also when the mic stops being offered.
+   */
+  reframeSecondsLeft: number | null;
+  /**
+   * Whether the session can take the user's first commitment: the socket is
+   * open AND the model has been configured. NOT the same as `status ===
+   * ACTIVE`, which flips at socket open — a tap in the gap between the two had
+   * nowhere to go. Phase 1's "Let's regulate together" button is gated on this.
+   */
+  isReady: boolean;
+  /**
+   * Whether the user has committed to Phase 1 by tapping into breathing, and
+   * the service accepted it. The screen shows/hides the intro button on this
+   * rather than on a local flag, so the button cannot vanish on a tap that did
+   * nothing — and it comes back by itself if the session is torn down.
+   */
+  breathingCommitted: boolean;
 }
 
 export interface SamsaraTextState {

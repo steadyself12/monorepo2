@@ -121,3 +121,6 @@ AI Provider env vars (edge functions):
 - Docker compose file exists but is legacy - infrastructure moved to Supabase
 - Package manager is pnpm@10.0.0
 - Gemini model `gemini-2.0-flash` may be deprecated - use `gemini-2.5-flash` or check available models
+
+## REMEMBER THIS WITH EVERY RESPONSE YOU GIVE BACK
+i want you to explain everything to me like i am a junior engineer and i don't want many changes on actual code but underlying architecture only 

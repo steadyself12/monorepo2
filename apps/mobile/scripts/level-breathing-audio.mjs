@@ -45,8 +45,8 @@ const DRY = process.argv.includes("--dry");
 
 // Target speech RMS. Chosen at the softer end of marin's natural (gain 1.0)
 // range so the breathing phase sits calmly under the live voice rather than
-// competing with it — the old clips measured ~2270 on the cues and ~3800-4200 on
-// the affirmations, which is what made them feel loud.
+// competing with it — the old clips measured ~2270 on the cues, and the
+// since-removed affirmations ~3800-4200, which is what made them feel loud.
 const TARGET_RMS = Number(process.env.TARGET_RMS || 2000);
 
 // Never let a scale-up push peaks into clipping; back off and report instead.
@@ -64,6 +64,25 @@ const CLIPS = [
   "breathing-affirm-1.wav",
   "breathing-affirm-2.wav",
   "breathing-affirm-3.wav",
+  "breathing-affirm-4.wav",
+  "breathing-affirm-5.wav",
+  "breathing-affirm-6.wav",
+  // Phase 3 body-relaxation lines. Levelled with everything else and to the
+  // SAME target: these play between the breathing clips and the live AI's own
+  // grounding and reframe speech, so any loudness offset would be heard twice
+  // per session as the phase hands over.
+  "relax-shoulders.wav",
+  "relax-eyebrows.wav",
+  "relax-jaw.wav",
+  "relax-fingers.wav",
+  "relax-close.wav",
+  // Phase 4's verbatim opener. Levelled for the same reason: the live AI speaks
+  // the whole reframe conversation immediately after it.
+  "reframe-opener.wav",
+  // Phase 1's greeting body. Levelled against the rest because the live model
+  // speaks the "Hey... {name}..." immediately before it.
+  "greet-hey.wav",
+  "greet-body.wav",
 ];
 
 function readWav(path) {

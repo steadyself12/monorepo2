@@ -318,6 +318,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             currentStep={2}
             totalSteps={3}
             onBack={() => navigateTo("feelings-before")}
+            onClose={handleClose}
             onNext={async (value) => {
               setFeelingAfter(value);
               track("Aftercare_FeelingRated", {
@@ -351,6 +352,7 @@ export const SamsaraFlow: React.FC<SamsaraFlowProps> = ({
             currentStep={3}
             totalSteps={3}
             onBack={() => navigateTo("feelings-after")}
+            onClose={handleClose}
             onSendCareLink={() => {
               track("Aftercare_CareLinkSent");
               navigateTo("quote");

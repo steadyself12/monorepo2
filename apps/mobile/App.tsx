@@ -4,7 +4,7 @@
  * Main entry point for the mobile application
  */
 import React, { useEffect, useRef, useState } from "react";
-import { Modal } from "react-native";
+import { Modal, StyleProp, View, ViewStyle } from "react-native";
 import { useFonts } from "expo-font";
 import * as SplashScreen from "expo-splash-screen";
 import { SafeAreaProvider } from "react-native-safe-area-context";
@@ -38,6 +38,35 @@ import {
 } from "./src/services/notifications";
 import { api } from "./src/services/api";
 import { initSentry, withSentryErrorBoundary } from "./lib/sentry";
+
+/**
+ * Gesture Handler needs a root view above anything using a GestureDetector.
+ * Nothing in the app currently does, but the root is kept because
+ * react-native-gesture-handler expects it to wrap the tree.
+ *
+ * It is a NATIVE module, so an app binary built before it was added to
+ * package.json does not contain it and importing it throws
+ * "RNGestureHandlerModule could not be found" — which, at the app root, takes
+ * down the entire app rather than the one feature that needs it. Resolve it
+ * defensively: on a stale binary everything else still runs, and the fix is a
+ * native rebuild (`expo run:ios`, or xcodebuild for the simulator).
+ */
+const GestureRoot: React.ComponentType<{
+  style?: StyleProp<ViewStyle>;
+  children?: React.ReactNode;
+}> = (() => {
+  try {
+    return require("react-native-gesture-handler").GestureHandlerRootView;
+  } catch {
+    if (__DEV__) {
+      console.warn(
+        "[App] react-native-gesture-handler is missing from this build — " +
+          "rebuild the native app to restore gesture support.",
+      );
+    }
+    return View;
+  }
+})();
 
 // Initialize Sentry as early as possible
 initSentry();
@@ -231,8 +260,9 @@ function App() {
   };
 
   return (
-    <SafeAreaProvider>
-      <ErrorBoundary>
+    <GestureRoot style={{ flex: 1 }}>
+      <SafeAreaProvider>
+        <ErrorBoundary>
         <OnboardingFlow
           onComplete={handleComplete}
           // Always start at splash - OnboardingFlow handles auth-based routing
@@ -252,8 +282,9 @@ function App() {
             onClose={() => setShowResetPassword(false)}
           />
         </Modal>
-      </ErrorBoundary>
-    </SafeAreaProvider>
+        </ErrorBoundary>
+      </SafeAreaProvider>
+    </GestureRoot>
   );
 }
 

@@ -11,6 +11,7 @@ import { supabase } from "../../../lib/supabase";
 import {
   SessionStatus,
   TranscriptionEntry,
+  SESSION_PHASES_WITH_MIC,
   type BreathingPhase,
   type BreathingPattern,
   type SessionPhase,
@@ -19,6 +20,13 @@ import {
   breathingController,
   DEFAULT_BREATHING_PLAN,
 } from "./breathingController";
+import clipPlayer, {
+  applyEngineConfig,
+  GREETING_CLIPS,
+  REFRAME_CLIPS,
+  RELAXATION_CLIPS,
+  type ClipName,
+} from "./clipPlayer";
 import {
   fillSamsaraPrompt,
   loadSamsaraPrompt,
@@ -41,6 +49,24 @@ type SpeakingCallback = (isSpeaking: boolean) => void;
 type BreathingActiveCallback = (active: boolean) => void;
 // Coarse session phase, consumed only by the TEST variant's phase indicator.
 type SessionPhaseCallback = (phase: SessionPhase) => void;
+// Which half of the session a socket is serving, and therefore which model it
+// is on. See openRealtimeSocket / swapToReframeModel.
+type SocketRole = "grounding" | "reframe";
+// Phase 3's button label: the place she has just asked them to soften, phrased
+// as the thing they have DONE ("Relaxed Shoulders"). null = no place is on the
+// table, so there is nothing to confirm and no button. See RELAXATION_POINTS.
+type RelaxationPointCallback = (label: string | null) => void;
+// Phase 4's remaining seconds, counted down on the microphone so the user can
+// pace their own minute. null = not in Phase 4, so there is nothing to show.
+type ReframeRemainingCallback = (secondsLeft: number | null) => void;
+// Whether the session can actually TAKE the user's first commitment. See the
+// `isReady` getter: "connecting" is not the same thing as "ready", and the gap
+// between them is a window in which a tap has nowhere to go.
+type ReadyCallback = (ready: boolean) => void;
+// Whether the user has committed to Phase 1 (tapped "Let's regulate together")
+// AND the app accepted it. Owned here rather than in the screen so the button
+// can never disappear on a tap that was silently dropped.
+type BreathingCommittedCallback = (committed: boolean) => void;
 type BreathingPhaseCallback = (
   phase: BreathingPhase | null,
   pattern: BreathingPattern | null,
@@ -140,30 +166,85 @@ const USER_READY_CONFIRMATION_RE =
 
 // Phase 3's relaxation points, in order. Each is ONE spoken turn, and the user
 // taps "Done" to move to the next — so the pace is theirs, not a timer's (see
-// advanceRelaxation). `brief` is what the injection tells her to cover; the
-// wording is hers.
-const RELAXATION_POINTS: readonly { key: string; brief: string }[] = [
+// advanceRelaxation).
+//
+// PRE-RENDERED. `clip` is the line she actually speaks; the live model is not
+// asked for this phase at all. Phase 3 depends on NOTHING the user said — no
+// microphone, four fixed places in a fixed order, a fixed closing list — so
+// generating it live meant paying gpt-realtime's audio-output rate (never
+// cacheable, ~$64/1M) to improvise a script with no latitude in it, on every
+// session. The text lives in scripts/render-breathing-audio.mjs.
+//
+// `brief` is kept as the authored intent behind each clip: it is what the old
+// injection told her to cover, and it is the spec the clip text was written
+// against. Read it as documentation for whoever re-renders the audio.
+const RELAXATION_POINTS: readonly {
+  key: string;
+  brief: string;
+  doneLabel: string;
+  clip: ClipName;
+}[] = [
   {
     key: "shoulders",
+    doneLabel: "Relaxed Shoulders",
+    clip: "relaxShoulders",
     brief:
       "their SHOULDERS — invite them to notice where their shoulders are sitting right now, and let them drop, and drop a little further",
   },
   {
     key: "eyebrows",
+    doneLabel: "Relaxed Eyebrows",
+    clip: "relaxEyebrows",
     brief:
       "their EYEBROWS — the brow and the space between the eyes, where tension gathers without them ever noticing; let it smooth out and go soft",
   },
   {
     key: "jaw",
+    doneLabel: "Relaxed Jaw",
+    clip: "relaxJaw",
     brief:
       "their JAW — let the teeth come apart and the jaw hang loose and heavy",
   },
   {
     key: "fingers",
+    doneLabel: "Relaxed Fingers",
+    clip: "relaxFingers",
     brief:
       "their FINGERS — let the hands untense and fall open, soft and still",
   },
 ];
+
+/** The closing line of Phase 3 — gathers the four places above. */
+const RELAXATION_CLOSE_CLIP: ClipName = "relaxClose";
+
+// Phase 4's opening question, pre-rendered as `reframeOpener`. Kept here as TEXT
+// as well because the model is told what the app just said in her voice (see
+// sendReframeOpener) — it never speaks this line, but it has to know it was
+// asked or the user's answer has nothing to be an answer to.
+//
+// MUST match the `reframe-opener.wav` text in scripts/render-breathing-audio.mjs
+// verbatim. If you re-render the clip with different wording, change it here too.
+// HOW EVERY SESSION ENDS. The last thing the user hears is a person-shaped
+// hand-off: not advice, not a plan, not "I'm always here" — someone real.
+//
+// It is a CONSTANT because it must never be improvised. The model reaches it
+// through sendClosingLine, which asks for it verbatim as the final sentences of
+// the one closing turn the app drives, and the aftercare flow that follows
+// (CareLink) is the same reach-out in a screen.
+//
+// To make it deterministic rather than merely instructed — the way the greeting
+// and the reframe opener are — add this text to scripts/render-breathing-audio.mjs
+// as `close-reach.wav`, register it in clipPlayer, and play it after her turn.
+const CLOSING_REACH_TEXT =
+  "Please reach out to someone. Talking to someone helps more than you would " +
+  "think — and you do not deserve to hold this on your own.";
+
+const REFRAME_OPENER_TEXT =
+  "Your body is so much calmer now. So tell me what's been on your mind — " +
+  "talking about it helps, and I might be able to offer you a different way of " +
+  "looking at it. You've got about a minute, and it's yours. Think about what " +
+  "you want to say, and think about how you're feeling right now... and fully " +
+  "open up to me. Take your time, and start when you're ready.";
 
 class SamsaraRealtimeService {
   private ws: WebSocket | null = null;
@@ -175,6 +256,15 @@ class SamsaraRealtimeService {
   private currentSound: Audio.Sound | null = null;
   private currentTempFile: string | null = null;
   private sessionReady = false;
+  // Last value handed to onReadyChange, so readiness is emitted only on change.
+  private lastEmittedReady = false;
+  private onReadyChange: ReadyCallback | null = null;
+  // A Phase 1 tap that arrived before the session could take it. Replayed from
+  // "session.created" rather than dropped — see startBreathingNow / emitReady.
+  private pendingStartRequest = false;
+  // Whether the Phase 1 commitment has been accepted (drives the intro button).
+  private breathingCommitted = false;
+  private onBreathingCommittedChange: BreathingCommittedCallback | null = null;
   // Which session script to run: "test" = promptTest.md (breathing-first) — the
   // real session, hence the default; "default" = prompt.md, the older
   // conversation-first script kept for comparison.
@@ -186,13 +276,65 @@ class SamsaraRealtimeService {
   // Armed when the grounding->PMR hand-off line is heard mid-stream; consumed on
   // the next response.done to kick Phase 3 off. See startBodyPhase.
   private pendingBodyHandoff = false;
-  // Set while Samsara is speaking the Phase 3 relaxation. That phase is a
-  // monologue with no mic, so the user cannot end it — the app drives Phase 4
-  // on the next response.done. See startReframePhase.
-  private pendingReframeHandoff = false;
   // Index of the NEXT relaxation point to speak in Phase 3 (see
   // RELAXATION_POINTS). Advanced by the user's "Done" taps.
   private relaxationStep = 0;
+  // Set while a PRE-RENDERED clip owns the speaker outside the breathing
+  // program (Phase 3's relaxation lines). Gates live audio deltas exactly the
+  // way deterministicBreathing does, so a stray live response can never overlap
+  // a scripted line.
+  // ── Split-model session ──────────────────────────────────────────────────
+  // Phases 1-2 run on MINI and Phase 4 runs on the full model, because the two
+  // halves ask completely different things of it.
+  //
+  // Phase 2 is mechanical: the questions are fixed, and what varies is a short
+  // warm line about what the user just named. Phase 4 is the hard part — it
+  // holds "NEVER suggest an action" across an open-ended conversation, offers a
+  // perspective as an invitation rather than a conclusion, and is where a weaker
+  // model's failure would be felt rather than merely heard.
+  //
+  // Audio output is ~$64/1M on the full model against ~$20/1M on mini, and it is
+  // never cacheable — so putting the mechanical half on mini is where the money
+  // is, and keeping the reframe on the full model is where the quality is.
+  // Ceiling on waiting for a realtime socket to finish opening. Generous: a
+  // slow network should delay the swap, never fail it outright.
+  private static readonly SOCKET_OPEN_TIMEOUT_MS = 10000;
+  // Ceiling on waiting for the swapped socket's `session.created`.
+  private static readonly SOCKET_READY_TIMEOUT_MS = 5000;
+  private static readonly GROUNDING_MODEL = "gpt-realtime-2.1-mini";
+  private static readonly REFRAME_MODEL = "gpt-realtime-2.1";
+  // Which half the CURRENT socket is serving, and the model it actually got.
+  private socketRole: SocketRole = "grounding";
+  private activeModel: string | null = null;
+  // The in-flight reconnect, so Phase 4 can wait for it rather than racing it
+  // (its context note would otherwise land on the socket being retired).
+  private modelSwapPromise: Promise<void> | null = null;
+  private scriptedAudioActive = false;
+  // Wall-clock ms at which the currently-playing clip's audio finishes.
+  //
+  // Needed because clipPlayer.play() resolves when the audio has been handed to
+  // the native engine, NOT when it has finished sounding — and unlike a live
+  // response there is no response.done to wait on. The clip's duration is
+  // measured from its WAV header at preload, so start + duration is an exact
+  // finish time rather than a guess. See speakClip / isClipSpeaking.
+  private clipPlaybackUntilMs = 0;
+  // Set once the CLOSING summary of Phase 3 has been requested. Phase 3 stays on
+  // screen for the whole summary (the phase only moves when her audio has
+  // drained — see sendReframeOpener), which means the "Done" button is still
+  // rendered while she delivers it. Without this flag, a tap in the quiet beat
+  // after the summary finishes would run advanceRelaxation off the end of
+  // RELAXATION_POINTS and ask her to summarise all over again.
+  private relaxationClosing = false;
+  // The place Phase 3 is currently on, as its button label. Drives the label the
+  // user taps to confirm ("Relaxed Shoulders"), so it must track what she just
+  // ASKED for, not what comes next. null while there is nothing to confirm.
+  private relaxationPoint: string | null = null;
+  // True from the moment a Phase 3 turn is REQUESTED until the server says it is
+  // done. hasActiveResponse only goes true when response.created comes back, so
+  // there is a window of a few hundred ms after the request in which the confirm
+  // button is on screen and enabled — a tap there used to skip a place entirely.
+  private relaxationTurnActive = false;
+  private onRelaxationPointChange: RelaxationPointCallback | null = null;
   // prompt.md's raw template text, loaded once in connect() BEFORE the socket
   // opens so configureSession() (which runs synchronously inside the
   // "session.created" handler) can use it without awaiting. null = the read
@@ -205,6 +347,11 @@ class SamsaraRealtimeService {
   // TODO: Implement chunked resampling or use native resampling
   private isStreamingPlayback = false;
   private currentResponseId: string | null = null;
+  // The CURRENT response's "playback finished" watch — a native chunk-played
+  // listener plus a safety timer. At most one of each exists at a time, and both
+  // are keyed to one response. See finalizeStreamingPlayback / clearPlaybackWatch.
+  private playbackDoneSubscription: { remove: () => void } | null = null;
+  private playbackDoneTimeout: ReturnType<typeof setTimeout> | null = null;
   // True while the server considers a response in-flight (between
   // response.created and response.done). Used to gate response.cancel on
   // push-to-talk barge-in so we never cancel when no response is active
@@ -221,27 +368,82 @@ class SamsaraRealtimeService {
   // Dead-air guard: see scheduleSilenceNudge.
   private silenceNudgeTimer: ReturnType<typeof setTimeout> | null = null;
   private consecutiveSilenceNudges = 0;
-  // The playback config currently applied to ExpoPlayAudioStream, so the engine
-  // is not reconfigured before every single response. Reconfiguring is not free:
-  // it re-plumbs the AVAudioEngine, and doing it immediately before feeding the
-  // first chunk of a response is heard as a glitch on that chunk. Cleared when
-  // the breathing controller takes the engine over with its OWN config, so the
-  // live config is genuinely re-applied afterwards rather than assumed.
-  private appliedSoundConfig: string | null = null;
+  // The playback config applied to ExpoPlayAudioStream is memoised in
+  // clipPlayer (applyEngineConfig), NOT here, so the engine is not reconfigured
+  // before every single response. Reconfiguring is not free: it re-plumbs the
+  // AVAudioEngine, and doing it immediately before feeding the first chunk of a
+  // response is heard as a glitch on that chunk.
+  //
+  // The memo lives THERE because `setSoundConfig` is a global native call and
+  // the scripted clips set their own config (see clipPlayer.ensureSoundConfig).
+  // One shared memo means a switch between the two always re-applies, so the
+  // live config can never be assumed current when clips have replaced it.
 
   // Session timing
   private sessionStartTime: number = 0;
   private sessionTimer: ReturnType<typeof setTimeout> | null = null;
-  private wrapUpTimer: ReturnType<typeof setTimeout> | null = null;
   private isSessionEnding = false;
   private isEmergencyEnding = false; // Guard: emergency disconnect already scheduled
   private isSessionCompleting = false;
   private hasReachedCognitivePhase = false;
   private cognitivePhaseStartTime: number = 0;
-  private hasExtendedSession = false;
 
-  // Minimum time for cognitive phase (60 seconds)
-  private static readonly MIN_COGNITIVE_PHASE_MS = 60000;
+  // HOW LONG PHASE 4 LASTS. This used to be a MINIMUM — the floor the clock had
+  // to respect before it was allowed to end the session. It is now the reframe's
+  // actual budget: the user gets this long to say what is wrong, it is counted
+  // down on the microphone (see reframeTicker), and when it runs out the app
+  // drives one closing turn and ends.
+  //
+  // A MINUTE, and it starts when they take the microphone (see
+  // reframeBudgetStartMs) rather than when the phase opens.
+  private static readonly REFRAME_BUDGET_MS = 60000;
+  /**
+   * The FLOOR under the rant: the first 30 seconds cannot be sent. The send is
+   * locked, the recording keeps running, and only after this can they stop.
+   *
+   * WHY A MINIMUM AT ALL. The instinct under pressure is to say the tidy
+   * version in eight seconds and hand the microphone back — which is the
+   * version they have already told themselves, and the one there is nothing to
+   * reframe. Holding the mic open past that point is what gets to the sentence
+   * underneath it. The ceiling stops a rant running away; the floor stops it
+   * never starting.
+   *
+   * Measured on the PHASE budget, not per turn: the countdown and the floor run
+   * off the same clock (reframeBudgetStartMs), so "you may send once 30s of
+   * your minute is gone". A later turn in the same phase is already past it —
+   * which is right, because by then they have said their 30 seconds.
+   */
+  private static readonly REFRAME_MIN_MS = 30000;
+  // Ticks once a second through Phase 4 so the mic can show the time left.
+  private reframeTicker: ReturnType<typeof setInterval> | null = null;
+  private reframeSecondsLeft: number | null = null;
+  /**
+   * When the user's BUDGET started — the moment they first opened the mic in
+   * Phase 4, not the moment Phase 4 opened.
+   *
+   * These are deliberately two different clocks. cognitivePhaseStartTime marks
+   * when the phase began and is what the session timer reasons about;
+   * this one is the user's speaking budget, and starting it any earlier spends
+   * their minute on Samsara's own opener and on the pause while they gather a
+   * thought. null = Phase 4 is open but they have not begun.
+   */
+  private reframeBudgetStartMs: number | null = null;
+  private onReframeRemainingChange: ReframeRemainingCallback | null = null;
+  // Set once the app has asked for the single closing turn, so the end-of-session
+  // poll can't pull the session out from under it. See sendClosingLine.
+  private pendingSessionClose = false;
+  private closingLineRequested = false;
+  // How often to re-ask "may the session end yet?" once the nominal duration is
+  // up. See considerEndingSession.
+  private static readonly SESSION_END_POLL_MS = 15000;
+  // The tighter poll used once Phase 4's minute is spent — see nextEndPollDelay.
+  private static readonly CLOSING_POLL_MS = 1500;
+  // Absolute ceiling, measured from session start. Overrides every other reason
+  // to keep going, so a session nobody is participating in — the phone put down
+  // mid-grounding — cannot hold a realtime socket open indefinitely. Generous,
+  // because a user working slowly through the exercise is the normal case and
+  // must never hit it.
+  private static readonly SESSION_HARD_MAX_MS = 15 * 60 * 1000;
 
   // Phrases that indicate we've reached cognitive restructuring phase
   private static readonly COGNITIVE_PHASE_INDICATORS = [
@@ -291,6 +493,12 @@ class SamsaraRealtimeService {
   // Ceiling on waiting for her audio to drain before a driven hand-off (see
   // settleBeforeNextTurn). Only a backstop against a stuck isPlayingAudio.
   private static readonly PLAYBACK_DRAIN_MAX_MS = 20000;
+  // Backstop on ONE response's playback watch: if the native "queue drained"
+  // event never arrives, stop believing she is still speaking. Comfortably
+  // longer than any single turn (Phase 3's closing summary is the longest) so it
+  // never pre-empts a real one — it is a safety net, not a schedule. See
+  // finalizeStreamingPlayback.
+  private static readonly PLAYBACK_WATCH_MAX_MS = 60000;
   // The silence between the grounding hand-off line and the first relaxation
   // instruction. Long enough to read as "we have arrived somewhere new" rather
   // than one continuous sentence.
@@ -299,10 +507,36 @@ class SamsaraRealtimeService {
   // longer: they have just been told to let everything go, and asking what is
   // on their mind immediately undoes it.
   private static readonly REFRAME_SEAM_GAP_MS = 2200;
+  // The beat after her closing line, before the screen changes. Long enough that
+  // "tell someone you trust" is allowed to land rather than being chased off by
+  // the next screen.
+  private static readonly CLOSING_SEAM_GAP_MS = 2500;
   private audioStreamInterval: ReturnType<typeof setInterval> | null = null;
+  // Byte offset in THIS TURN's recording that has already been sent. The
+  // recorder is turn-scoped (see startTurnRecording), so this is reset to 0
+  // every time the user presses the button and the file it indexes into never
+  // outlives the turn.
   private lastFileSize = 0;
   private actualSampleRate = 24000; // Will be read from WAV header
   private wavDataStart = 44; // Will be detected from WAV
+  // Is a microphone actually OPEN right now? True only between
+  // startTurnRecording and stopTurnRecording — i.e. only while the user holds
+  // the speak button. This, not isUserSpeaking, is what the capture callbacks
+  // gate on: it stays true a moment longer than the button does, which is what
+  // lets the tail of the hold be flushed instead of dropped on release.
+  private micCaptureOpen = false;
+  // Monotonic id for the current mic turn, bumped on every begin/commit/cancel.
+  // startTurnRecording awaits native calls, so a start can land AFTER its turn
+  // was already abandoned (a fast tap, or a phase change); comparing the id it
+  // captured against this tells it to tear the recorder straight back down
+  // instead of leaving a live mic behind.
+  private micTurnSeq = 0;
+  // Serialises the iOS capture ticks. streamAudioToOpenAI is async and the
+  // interval does not await it, so two ticks could otherwise overlap, read the
+  // SAME window of the file and send the user's audio twice. Chaining them also
+  // gives the release flush something to wait on: it joins the end of the chain,
+  // so it cannot read a window a still-running tick is about to claim.
+  private micTickChain: Promise<void> = Promise.resolve();
 
   // Audio recording (Android - expo-audio-stream for proper PCM)
   private androidRecordingSubscription: { remove: () => void } | null = null;
@@ -402,6 +636,10 @@ class SamsaraRealtimeService {
     onBreathingActiveChange?: BreathingActiveCallback;
     onBreathingPhaseChange?: BreathingPhaseCallback;
     onSessionPhaseChange?: SessionPhaseCallback;
+    onRelaxationPointChange?: RelaxationPointCallback;
+    onReframeRemainingChange?: ReframeRemainingCallback;
+    onReadyChange?: ReadyCallback;
+    onBreathingCommittedChange?: BreathingCommittedCallback;
   }) {
     this.onStatusChange = callbacks.onStatusChange || null;
     this.onTranscriptionUpdate = callbacks.onTranscriptionUpdate || null;
@@ -410,6 +648,11 @@ class SamsaraRealtimeService {
     this.onBreathingActiveChange = callbacks.onBreathingActiveChange || null;
     this.onBreathingPhaseChange = callbacks.onBreathingPhaseChange || null;
     this.onSessionPhaseChange = callbacks.onSessionPhaseChange || null;
+    this.onRelaxationPointChange = callbacks.onRelaxationPointChange || null;
+    this.onReframeRemainingChange = callbacks.onReframeRemainingChange || null;
+    this.onReadyChange = callbacks.onReadyChange || null;
+    this.onBreathingCommittedChange =
+      callbacks.onBreathingCommittedChange || null;
   }
 
   /**
@@ -424,6 +667,10 @@ class SamsaraRealtimeService {
     this.onBreathingActiveChange = null;
     this.onBreathingPhaseChange = null;
     this.onSessionPhaseChange = null;
+    this.onRelaxationPointChange = null;
+    this.onReframeRemainingChange = null;
+    this.onReadyChange = null;
+    this.onBreathingCommittedChange = null;
   }
 
   /**
@@ -480,7 +727,168 @@ class SamsaraRealtimeService {
     if (this.sessionPhase === phase) return;
     this.sessionPhase = phase;
     if (__DEV__) console.log(`[RealtimeVoice] Session phase -> ${phase}`);
+    // Entering a phase with no microphone must leave no microphone running.
+    // The screen already hides the button (SESSION_PHASES_WITH_MIC), but the
+    // button is not what owns the recorder — this is. Without it, releasing
+    // the button on the last grounding answer and then crossing into "body"
+    // could leave a recorder alive through a phase that captures nothing.
+    if (!this.phaseAllowsMic(phase)) void this.stopTurnRecording();
+    // Phase 3's confirm button belongs to Phase 3 only.
+    if (phase !== "body") this.setRelaxationPoint(null);
+    // ...and Phase 4's countdown belongs to Phase 4 only.
+    if (phase !== "reframe") this.stopReframeCountdown();
     this.onSessionPhaseChange?.(phase);
+  }
+
+  /**
+   * Set (and emit) Phase 3's current place. null means there is nothing for the
+   * user to confirm, which is what hides the button — during her closing summary
+   * and anywhere outside Phase 3.
+   */
+  private setRelaxationPoint(label: string | null) {
+    if (this.relaxationPoint === label) return;
+    this.relaxationPoint = label;
+    this.onRelaxationPointChange?.(label);
+  }
+
+  /**
+   * Show the minute as UNSPENT, without starting it. Phase 4 opens with a full
+   * arc around the microphone: the boundary is visible from the first moment,
+   * but the clock does not move until the user opens the mic.
+   */
+  private publishFullReframeBudget() {
+    const seconds = Math.ceil(SamsaraRealtimeService.REFRAME_BUDGET_MS / 1000);
+    if (seconds === this.reframeSecondsLeft) return;
+    this.reframeSecondsLeft = seconds;
+    this.onReframeRemainingChange?.(seconds);
+  }
+
+  /**
+   * Start Phase 4's countdown. The budget is REFRAME_BUDGET_MS from
+   * reframeBudgetStartMs — i.e. from the user's first tap on the microphone —
+   * and this just publishes what is left of it once a second so the microphone
+   * can show it.
+   *
+   * The ticker is display only — it never ends anything. Expiry is acted on by
+   * considerEndingSession (which also checks nobody is mid-sentence), so a
+   * dropped tick can't strand or truncate the session.
+   */
+  private startReframeCountdown() {
+    this.stopReframeCountdown();
+    const tick = () => {
+      const left = Math.max(
+        0,
+        SamsaraRealtimeService.REFRAME_BUDGET_MS -
+          (Date.now() - (this.reframeBudgetStartMs ?? Date.now())),
+      );
+      const seconds = Math.ceil(left / 1000);
+      if (seconds !== this.reframeSecondsLeft) {
+        this.reframeSecondsLeft = seconds;
+        this.onReframeRemainingChange?.(seconds);
+      }
+      if (seconds <= 0) {
+        this.stopReframeCountdown(/* keepValue */ true);
+        // The minute is up. Don't wait for the session poll to notice — it may be
+        // up to SESSION_END_POLL_MS away, or (if Phase 4 started early) not have
+        // begun at all, and the user would be left with no microphone and nothing
+        // happening. considerEndingSession still refuses to close over anyone
+        // mid-sentence, so a rant that ran over is answered first.
+        this.considerEndingSession();
+      }
+    };
+    tick();
+    this.reframeTicker = setInterval(tick, 1000);
+  }
+
+  /**
+   * Stop the countdown. `keepValue` holds the published number at 0 (the budget
+   * genuinely ran out, and the mic must stay closed); otherwise it clears to
+   * null, which is "not in Phase 4" and hides the timer entirely.
+   */
+  private stopReframeCountdown(keepValue = false) {
+    if (this.reframeTicker) {
+      clearInterval(this.reframeTicker);
+      this.reframeTicker = null;
+    }
+    if (!keepValue && this.reframeSecondsLeft !== null) {
+      this.reframeSecondsLeft = null;
+      this.onReframeRemainingChange?.(null);
+    }
+  }
+
+  /**
+   * Has Phase 4's minute run out? False outside Phase 4, and false while the
+   * user has not started it — an unstarted budget cannot be spent, and treating
+   * it as spent would take the microphone away before they had said a word.
+   */
+  private isReframeBudgetSpent(): boolean {
+    if (!this.hasReachedCognitivePhase) return false;
+    if (this.reframeBudgetStartMs === null) return false;
+    return (
+      Date.now() - this.reframeBudgetStartMs >=
+      SamsaraRealtimeService.REFRAME_BUDGET_MS
+    );
+  }
+
+  /**
+   * May the microphone be open in this phase at all?
+   *
+   * The TEST variant is scripted phase by phase, and two of its phases have no
+   * spoken reply to capture: Phase 1 (Breathe) is answered by TAPPING "Let's
+   * regulate together" and then runs the deterministic 4-7-8 program, and
+   * Phase 3 (Body) is paced by a "Done" button. Recording either one would
+   * capture Samsara's own voice and nothing else. See SESSION_PHASES_WITH_MIC.
+   *
+   * The LIVE variant is one continuous conversation with no phase indicator, so
+   * every turn is answerable by voice.
+   */
+  private phaseAllowsMic(phase: SessionPhase = this.sessionPhase): boolean {
+    if (this.variant !== "test") return true;
+    if (!SESSION_PHASES_WITH_MIC.includes(phase)) return false;
+    // Phase 4 is a MINUTE, not an open conversation. Once the budget is spent no
+    // NEW turn is offered — but note this closes the mic for the next press, it
+    // does not cut off a press already in progress: the recorder is only torn
+    // down by the release paths (or a phase change), so a rant that ran over the
+    // line is still delivered and still answered. See considerEndingSession.
+    if (phase === "reframe" && this.isReframeBudgetSpent()) return false;
+    return true;
+  }
+
+  /**
+   * READY = the session can genuinely take the user's first commitment: the
+   * socket is OPEN and "session.created" has landed (so configureSession has
+   * sent the script). Merely CONNECTED is not the same thing — between
+   * ws.onopen and session.created a response.create races the configuration —
+   * and merely CONNECTING is worse: the socket cannot carry anything at all.
+   *
+   * The Phase 1 button is gated on this rather than on the connection status,
+   * because that gap is exactly where a tap used to vanish.
+   */
+  private get isReady(): boolean {
+    return this.isConnected && this.sessionReady;
+  }
+
+  /**
+   * Publish readiness (on change only), and replay a tap that arrived before
+   * it. The replay is what makes the commitment safe to LATCH rather than drop.
+   */
+  private emitReady() {
+    const ready = this.isReady;
+    if (ready === this.lastEmittedReady) return;
+    this.lastEmittedReady = ready;
+    this.onReadyChange?.(ready);
+    if (ready && this.pendingStartRequest) {
+      if (__DEV__)
+        console.log("[RealtimeVoice] Replaying the latched breathing tap");
+      this.beginBreathingCommitment();
+    }
+  }
+
+  /** Publish the Phase 1 commitment (on change only). */
+  private setBreathingCommitted(committed: boolean) {
+    if (this.breathingCommitted === committed) return;
+    this.breathingCommitted = committed;
+    this.onBreathingCommittedChange?.(committed);
   }
 
   /**
@@ -491,12 +899,101 @@ class SamsaraRealtimeService {
    * Opens the same gate handleReadyConfirmation expects and reuses it verbatim,
    * so muting the AI, the clip playback and the orb handoff all behave exactly
    * as they do in the live session.
+   *
+   * Returns whether the tap was ACCEPTED — started now, or latched to start the
+   * moment the session is ready. False means it was redundant (breathing, or a
+   * greeting, is already under way), never that it was lost.
    */
-  startBreathingNow() {
-    if (!this.isConnected) return;
-    if (this.breathingActive) return;
+  startBreathingNow(): boolean {
+    if (this.breathingActive) return false;
     // Already greeting from an earlier tap — don't stack a second line.
-    if (this.pendingBreathingGreeting) return;
+    if (this.pendingBreathingGreeting) return false;
+    // LATCH, DON'T DROP. This tap is the user's commitment to the whole
+    // session, and Phase 1 has nothing else to offer once it is answered: no
+    // button (it is gone) and no microphone (SESSION_PHASES_WITH_MIC excludes
+    // "breathe"). Returning silently on a session that is not ready yet is
+    // therefore a dead end, not a no-op — so hold the tap and replay it from
+    // session.created. The button is gated on `isReady`, so this is only the
+    // narrow race where readiness lapsed between render and press.
+    if (!this.isReady) {
+      this.pendingStartRequest = true;
+      this.setBreathingCommitted(true);
+      if (__DEV__)
+        console.log("[RealtimeVoice] Tap latched - session not ready yet");
+      return true;
+    }
+    this.beginBreathingCommitment();
+    return true;
+  }
+
+  /**
+   * DEV ONLY. Jump the session straight to Phase 4 (Reframe), skipping the
+   * greeting, the breathing, the grounding and the body relaxation.
+   *
+   * Phase 4 is the phase that is hardest to reach — it sits behind ~4 minutes of
+   * scripted audio — and therefore the one most in need of a way in while it is
+   * being built. This is a shortcut for the developer, NOT a product path:
+   * __DEV__ compiles it out of a release build, and the button that calls it is
+   * gated the same way.
+   *
+   * It reuses startReframePhase rather than reimplementing the seam, so what it
+   * lands you in is genuinely the same Phase 4 the session reaches on its own —
+   * a shortcut that took its own route would only prove the shortcut works.
+   * The one thing it has to do itself is kick the model swap: Phase 4 runs on
+   * the full model, and the swap is normally started a phase or two earlier.
+   */
+  skipToReframe() {
+    if (!__DEV__) return;
+    if (!this.isConnected || !this.ws) return;
+    if (this.isSessionEnding || this.isEmergencyEnding) return;
+    if (this.sessionPhase === "reframe") return;
+    if (__DEV__) console.log("[RealtimeVoice] DEV skip -> Phase 4");
+
+    // Silence whatever is running: the breathing program (clock + clips + orb),
+    // any pre-rendered line, and any live turn in flight.
+    this.pendingStartRequest = false;
+    this.setBreathingCommitted(true);
+    this.stopBreathingVisual();
+    this.scriptedAudioActive = false;
+    this.clipPlaybackUntilMs = 0;
+    void clipPlayer.stopCurrent();
+    if (this.hasActiveResponse) this.sendEvent({ type: "response.cancel" });
+    void this.interruptAI().catch(() => {});
+
+    // Phase 3 state, dropped rather than carried into a phase that has no use
+    // for it (a stale relaxationPoint would render a confirm button in Phase 4).
+    this.pendingBodyHandoff = false;
+    this.relaxationStep = 0;
+    this.relaxationClosing = false;
+    this.relaxationTurnActive = false;
+    this.setRelaxationPoint(null);
+
+    // The reframe half runs on the full model. Nothing has started the swap
+    // this early in the session, so start it here and let startReframePhase
+    // await it exactly as it would on the normal route.
+    if (!this.modelSwapPromise && this.socketRole !== "reframe") {
+      this.modelSwapPromise = this.swapToReframeModel();
+    }
+
+    // Phase 4's opener is a CLIP, normally warmed during the breathing program
+    // — which this jump skips. Unwarmed, speakClip is a silent no-op and the
+    // shortcut would land on a Phase 4 that never asks its question. Loading it
+    // first costs a moment and makes the jump land where it claims to.
+    void (async () => {
+      await clipPlayer.preload(REFRAME_CLIPS).catch(() => {});
+      if (!this.isConnected || this.isSessionEnding) return;
+      this.startReframePhase();
+    })();
+  }
+
+  /**
+   * Accept the Phase 1 commitment. Reached either straight from the tap or,
+   * for a latched one, from session.created — the two paths are identical from
+   * here on.
+   */
+  private beginBreathingCommitment() {
+    this.pendingStartRequest = false;
+    this.setBreathingCommitted(true);
     this.breathingArmedPattern = this.breathingArmedPattern ?? "4-7-8";
     this.awaitingReadyConfirmation = true;
     if (__DEV__)
@@ -513,16 +1010,25 @@ class SamsaraRealtimeService {
   }
 
   /**
-   * TEST variant only: ask the live model for the greeting line, then hand off
-   * to the deterministic breathing program once it has finished playing. The
-   * line is spoken by the LIVE model (not a pre-rendered clip) because it says
-   * the user's name, which cannot be baked into a bundled WAV.
+   * TEST variant only: speak the greeting, then hand off to the deterministic
+   * breathing program once it has finished playing.
+   *
+   * SPLIT AT THE NAME. The greeting is constant except the user's first name, so
+   * only the opening "Hey... {name}..." is asked of the live model; the ~13s
+   * body that follows is a pre-rendered clip (see GREETING_CLIPS). That takes
+   * almost the whole line off the bill without needing per-user audio rendered,
+   * cached and invalidated somewhere.
+   *
+   * With NO name there is nothing variable left, so both halves are clips and
+   * the model is not asked for anything at all.
    */
   private speakGreetingThenBreathe() {
     const name = this.userName; // first name only (see setUserName)
-    const namePart = name ? `${name}... ` : "";
-    const line = `Hey... ${namePart}I am here with you. We will start with a simple breathing practice, and then move on to some grounding and relaxation and reframing.`;
     this.pendingBreathingGreeting = true;
+    if (!name) {
+      void this.speakFullGreetingClips();
+      return;
+    }
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -532,16 +1038,45 @@ class SamsaraRealtimeService {
           {
             type: "input_text",
             text:
-              `The user just tapped the button to begin. Say ONLY this line, softly, very close to exactly as written, and then STOP:\n\n"${line}"\n\n` +
-              'PACING: a soft, gentle "Hey", then a ~1 second pause, then their name, then continue gently through the rest. Each "..." marks a ~1 second pause. ' +
-              "Say NOTHING else: do not add anything after it, do not ask a question of any kind, and do not count or begin the breathing yourself. " +
-              "The app starts the breathing the moment you finish this line, using its own recorded voice, and you are muted for all of it.",
+              "The user just tapped the button to begin. Your ENTIRE turn is these three words, softly, and then you STOP:\n\n" +
+              `"Hey... ${name}..."\n\n` +
+              'PACING: a soft, gentle "Hey", a ~1 second pause, then their name, warmly. Each "..." marks a ~1 second pause.\n\n' +
+              "Say NOTHING else — not one word after their name. Do NOT introduce yourself, do NOT say what you are going to do, do NOT ask a question of any kind, and do NOT begin the breathing. " +
+              "The app speaks the rest of the greeting itself, in your voice, the moment you stop — so anything you add here will talk over it.",
           },
         ],
       },
     });
     this.sendEvent({ type: "response.create" });
     void this.startBreathingAfterGreeting();
+  }
+
+  /**
+   * The whole greeting as clips, for a user whose name we do not have. No live
+   * turn at all, so there is nothing to wait on before the body plays.
+   */
+  private async speakFullGreetingClips(): Promise<void> {
+    await clipPlayer.preload(GREETING_CLIPS).catch(() => {});
+    if (!this.pendingBreathingGreeting || !this.isConnected) return;
+    await this.speakClip("greetHey");
+    if (!this.pendingBreathingGreeting || !this.isConnected) return;
+    await this.finishGreetingAndBreathe();
+  }
+
+  /**
+   * Play the pre-rendered greeting body, then start the breathing program.
+   * Shared by both paths — the only difference is what came before it.
+   */
+  private async finishGreetingAndBreathe(): Promise<void> {
+    await this.speakClip("greetBody");
+    // The breathing program owns the speaker from here (its own gate,
+    // deterministicBreathing, takes over), so release ours.
+    this.scriptedAudioActive = false;
+    if (!this.pendingBreathingGreeting || !this.isConnected) return;
+    this.pendingBreathingGreeting = false;
+    if (__DEV__)
+      console.log("[RealtimeVoice] Greeting done - starting breathing");
+    this.handleReadyConfirmation();
   }
 
   /**
@@ -570,10 +1105,9 @@ class SamsaraRealtimeService {
     }
     // A disconnect, session end or hard cutoff landed while we waited.
     if (!this.pendingBreathingGreeting || !this.isConnected) return;
-    this.pendingBreathingGreeting = false;
-    if (__DEV__)
-      console.log("[RealtimeVoice] Greeting done - starting breathing");
-    this.handleReadyConfirmation();
+    // The live half said only "Hey... {name}..."; the pre-rendered body carries
+    // the rest of the greeting and then starts the breathing.
+    await this.finishGreetingAndBreathe();
   }
 
   /**
@@ -633,12 +1167,34 @@ class SamsaraRealtimeService {
     this.breathingArmedPattern = null;
     this.awaitingReadyConfirmation = false;
     this.pendingBreathingGreeting = false;
+    // A fresh session is uncommitted and un-latched: the intro button comes
+    // back, and a tap held over from the previous one is not replayed into it.
+    this.pendingStartRequest = false;
+    this.setBreathingCommitted(false);
+    this.lastEmittedReady = false;
+    this.onReadyChange?.(false);
     // Every session starts in Phase 1. Emitted (not just assigned) so a
     // re-connect resets the indicator.
     this.sessionPhase = "breathe";
     this.pendingBodyHandoff = false;
-    this.pendingReframeHandoff = false;
     this.relaxationStep = 0;
+    this.relaxationClosing = false;
+    this.relaxationTurnActive = false;
+    this.relaxationPoint = null;
+    this.onRelaxationPointChange?.(null);
+    // Leftover clip state from a previous run would otherwise mute the live AI
+    // for the whole new session (scriptedAudioActive gates its audio deltas).
+    this.scriptedAudioActive = false;
+    this.clipPlaybackUntilMs = 0;
+    // A reconnect starts the split over from the grounding half.
+    this.socketRole = "grounding";
+    this.activeModel = null;
+    this.modelSwapPromise = null;
+    this.pendingSessionClose = false;
+    this.closingLineRequested = false;
+    this.reframeSecondsLeft = null;
+    this.reframeBudgetStartMs = null;
+    this.onReframeRemainingChange?.(null);
     this.onSessionPhaseChange?.("breathe");
 
     try {
@@ -653,56 +1209,224 @@ class SamsaraRealtimeService {
       // "Are you ready?" beforehand to warm the clips — so warm them now.
       if (this.variant === "test") {
         breathingController.preloadClips().catch(() => {});
+        // The greeting is the very first thing spoken, so it cannot be warmed
+        // any later than this.
+        clipPlayer.preload(GREETING_CLIPS).catch(() => {});
       }
 
-      // Get ephemeral token from Supabase
-      if (__DEV__) console.log("[RealtimeVoice] Requesting ephemeral token...");
-      const { data: tokenData, error: tokenError } =
-        await supabase.functions.invoke("samsara-realtime-token", { body: {} });
-
-      if (tokenError || tokenData?.error) {
-        throw new Error(
-          tokenData?.error || tokenError?.message || "Failed to get token",
-        );
-      }
-
-      const { token, model } = tokenData as TokenResponse;
-      if (__DEV__) console.log("[RealtimeVoice] Got token for model:", model);
-
-      // Connect to OpenAI Realtime API
-      const wsUrl = `wss://api.openai.com/v1/realtime?model=${model}`;
-
-      this.ws = new WebSocket(wsUrl, [
-        "realtime",
-        `openai-insecure-api-key.${token}`,
-      ]);
-
-      this.ws.onopen = () => {
-        if (__DEV__) console.log("[RealtimeVoice] WebSocket connected");
-        this.isConnected = true;
-        this.onStatusChange?.(SessionStatus.ACTIVE);
-      };
-
-      this.ws.onmessage = (event) => {
-        this.handleMessage(event.data);
-      };
-
-      this.ws.onerror = (error) => {
-        if (__DEV__) console.error("[RealtimeVoice] WebSocket error:", error);
-        this.onStatusChange?.(SessionStatus.ERROR);
-      };
-
-      this.ws.onclose = (event) => {
-        if (__DEV__)
-          console.log("[RealtimeVoice] WebSocket closed:", event.code);
-        this.cleanup();
-      };
+      // The session opens on the GROUNDING model; it is swapped for the
+      // reframe model during Phase 3. See openRealtimeSocket.
+      await this.openRealtimeSocket("grounding");
     } catch (error) {
       if (__DEV__) console.error("[RealtimeVoice] Connection error:", error);
       this.onStatusChange?.(SessionStatus.ERROR);
       await this.disconnect();
       throw error;
     }
+  }
+
+  /**
+   * Mint an ephemeral token for this role's model and open the WebSocket.
+   *
+   * TWO MODELS, ONE AT A TIME. A Realtime session's model is fixed at the
+   * connection — `session.update` can change voice, speed, instructions and
+   * turn detection, but NOT the model, because it is part of the connection
+   * itself. So running the grounding half on mini and the reframe half on the
+   * full model means genuinely reconnecting, which is what swapToReframeModel
+   * does.
+   *
+   * Every handler is bound to `ws` and checks `ws !== this.ws` before acting.
+   * During a swap both sockets are briefly open (an idle Realtime session is
+   * billed per token, so it costs nothing), and that identity check is what
+   * stops the outgoing socket's messages — or its close event — being taken for
+   * the live one's.
+   */
+  private async openRealtimeSocket(role: SocketRole): Promise<void> {
+    const wanted =
+      role === "reframe"
+        ? SamsaraRealtimeService.REFRAME_MODEL
+        : SamsaraRealtimeService.GROUNDING_MODEL;
+
+    if (__DEV__)
+      console.log(`[RealtimeVoice] Requesting token for ${role}: ${wanted}`);
+    const { data: tokenData, error: tokenError } =
+      await supabase.functions.invoke("samsara-realtime-token", {
+        body: { model: wanted },
+      });
+
+    if (tokenError || tokenData?.error) {
+      throw new Error(
+        tokenData?.error || tokenError?.message || "Failed to get token",
+      );
+    }
+
+    const { token, model } = tokenData as TokenResponse;
+    if (__DEV__) console.log("[RealtimeVoice] Got token for model:", model);
+    if (model !== wanted) {
+      // The endpoint allowlists models and falls back to the default, so this
+      // means the name is wrong or was rejected. Not fatal — the session still
+      // works, just not on the model we costed for.
+      console.warn(
+        `[RealtimeVoice] Wanted ${wanted} but got ${model} for the ${role} half`,
+      );
+    }
+
+    const ws = new WebSocket(`wss://api.openai.com/v1/realtime?model=${model}`, [
+      "realtime",
+      `openai-insecure-api-key.${token}`,
+    ]);
+    this.ws = ws;
+    this.socketRole = role;
+    this.activeModel = model;
+    // The new socket has not had its `session.created` yet, so nothing may
+    // assume it is configured. Callers wait on this (see startReframePhase).
+    this.sessionReady = false;
+    this.emitReady();
+
+    // RESOLVE ON OPEN, not on construction. sendEvent silently drops anything
+    // written to a socket that is still CONNECTING, so a caller that awaited
+    // mere construction would post its context into a void and never know.
+    // Nulled on first call, and every call site uses `settle?.()` — so the
+    // first outcome to arrive wins and later ones are no-ops.
+    let settle: ((err?: Error) => void) | null = null;
+    const opened = new Promise<void>((resolve, reject) => {
+      settle = (err?: Error) => {
+        settle = null;
+        if (err) reject(err);
+        else resolve();
+      };
+      setTimeout(
+        () => settle?.(new Error(`realtime socket open timed out (${role})`)),
+        SamsaraRealtimeService.SOCKET_OPEN_TIMEOUT_MS,
+      );
+    });
+
+    ws.onopen = () => {
+      if (ws !== this.ws) return;
+      if (__DEV__)
+        console.log(`[RealtimeVoice] WebSocket connected (${role}, ${model})`);
+      this.isConnected = true;
+      this.onStatusChange?.(SessionStatus.ACTIVE);
+      settle?.();
+    };
+
+    ws.onmessage = (event) => {
+      // A superseded socket can still deliver buffered frames after the swap.
+      if (ws !== this.ws) return;
+      this.handleMessage(event.data);
+    };
+
+    ws.onerror = (error) => {
+      // Settle even for a superseded socket: whoever is awaiting THIS open must
+      // not be left hanging by it being replaced.
+      settle?.(new Error("realtime socket error"));
+      if (ws !== this.ws) return;
+      if (__DEV__) console.error("[RealtimeVoice] WebSocket error:", error);
+      this.onStatusChange?.(SessionStatus.ERROR);
+    };
+
+    ws.onclose = (event) => {
+      // A close before open is a failed connection, not a hang.
+      settle?.(new Error(`realtime socket closed before open (${event.code})`));
+      // The socket we deliberately retired during a swap. Tearing the session
+      // down here would end the user's session in the middle of Phase 3.
+      if (ws !== this.ws) {
+        if (__DEV__)
+          console.log("[RealtimeVoice] Retired socket closed:", event.code);
+        return;
+      }
+      if (__DEV__)
+        console.log("[RealtimeVoice] WebSocket closed:", event.code);
+      this.cleanup();
+    };
+
+    await opened;
+  }
+
+  /**
+   * Move the session from the grounding model onto the reframe model.
+   *
+   * WHY IT IS SAFE HERE. Called as Phase 3 begins, which is the one stretch of
+   * the session where no model speaks at all: the body relaxation is entirely
+   * pre-rendered clips, and there is no microphone. That gives roughly a minute
+   * of covered airtime to reconnect, and the user hears nothing of it.
+   *
+   * WHY PHASE 4 DOESN'T NEED THE OLD CONTEXT. The reframe opens a NEW subject —
+   * "what's been on your mind" — rather than continuing the grounding. It never
+   * refers back to the objects the user named, so the new session needs a short
+   * orientation note (see seedReframeSession), not a replay of the transcript.
+   * That is what makes a plain reconnect enough instead of two live sessions
+   * kept in sync.
+   *
+   * Best-effort: if the token or socket fails, the grounding socket is KEPT and
+   * the reframe simply runs on the cheaper model. A worse-sounding Phase 4 beats
+   * a dead one.
+   */
+  private async swapToReframeModel(): Promise<void> {
+    if (this.socketRole === "reframe") return;
+    if (!this.isConnected || this.isSessionEnding || this.isEmergencyEnding) {
+      return;
+    }
+    const retiring = this.ws;
+    try {
+      await this.openRealtimeSocket("reframe");
+    } catch (e) {
+      if (__DEV__)
+        console.warn(
+          "[RealtimeVoice] Reframe model swap failed - staying on grounding model",
+          e,
+        );
+      return;
+    }
+    // Retire the old socket only once the new one has replaced it, so its
+    // onclose sees `ws !== this.ws` and leaves the session alone.
+    try {
+      retiring?.close();
+    } catch {
+      // Already closing — nothing to do.
+    }
+  }
+
+  /**
+   * Orient a freshly-opened reframe session. It has heard nothing of the
+   * session so far, so without this it would greet the user again or restart an
+   * exercise. Deliberately compact: Phase 4 needs to know WHERE it is, not what
+   * every earlier phase said.
+   *
+   * The user's own words from earlier are passed along because they are cheap
+   * (text input, and cached after the first turn) and because a person who said
+   * something heavy during grounding should not meet a companion who has
+   * forgotten it.
+   */
+  private seedReframeSession() {
+    const saidEarlier = this.transcriptions
+      .filter((t) => t.role === "user")
+      .map((t) => t.text.trim())
+      .filter(Boolean)
+      .join(" | ");
+    const nameNote = this.userName
+      ? `The user's first name is ${this.userName}. `
+      : "";
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "[SYSTEM: session already in progress] You are joining a session that is ALREADY WELL UNDERWAY — do not greet the user, do not introduce yourself, and do not start any exercise. " +
+              nameNote +
+              "Everything before this point is DONE and must not be repeated: they have already been greeted, already done a guided breathing program, already completed the 5-4-3-2 grounding exercise, and already finished the body relaxation. " +
+              "The app is about to speak Phase 4's opening question aloud in your voice, and your ONLY job from here is the reframe conversation that follows their answer. " +
+              (saidEarlier
+                ? `For continuity, this is what the user said earlier in the session: "${saidEarlier}". Do not recap it back to them — it is context, not material.`
+                : "The user has said little so far."),
+          },
+        ],
+      },
+    });
   }
 
   /**
@@ -717,15 +1441,31 @@ class SamsaraRealtimeService {
           if (__DEV__)
             console.log("[RealtimeVoice] Session created:", msg.session?.id);
           this.sessionReady = true;
-          this.sessionStartTime = Date.now();
-          // Configure the session
+          // Both halves need the full instructions (the safety rules included —
+          // a crisis can surface in either).
           this.configureSession();
+          if (this.socketRole === "reframe") {
+            // A MID-SESSION reconnect, not a new session. Deliberately does not
+            // touch sessionStartTime or the session timer: restarting either
+            // would hand the user a fresh clock most of the way through, and
+            // there is no greeting to give because they were greeted minutes
+            // ago. The mic is already primed and Phase 3 has none anyway.
+            this.seedReframeSession();
+            this.emitReady();
+            break;
+          }
+          this.sessionStartTime = Date.now();
           // Start the 300-second timer
           this.startSessionTimer();
-          // Start listening for user input
-          this.startAudioRecording();
+          // Ask for the mic PERMISSION now (so the first press isn't delayed by
+          // a system dialog) but do NOT open the mic. The recorder is opened by
+          // beginUserTurn and closed on release — nothing listens in between.
+          void this.primeMicPermission();
           // Prompt AI to greet user
           this.promptAIGreeting();
+          // Last thing in the handler: a tap latched during the connect is
+          // replayed from here, and it must find a fully configured session.
+          this.emitReady();
           break;
 
         case "session.updated":
@@ -770,10 +1510,14 @@ class SamsaraRealtimeService {
         case "response.audio.delta":
         case "response.output_audio.delta":
           if (msg.delta) {
-            // While the deterministic breathing program runs, the live AI is
-            // muted — drop any leftover audio from the cancelled "yes"
-            // response so it never overlaps the scripted breathing clips.
-            if (this.deterministicBreathing) {
+            // While a scripted block owns the speaker the live AI is muted —
+            // drop any leftover audio (e.g. from the cancelled "yes" response)
+            // so it never overlaps a pre-rendered clip.
+            //
+            // deterministicBreathing covers the breathing program;
+            // scriptedAudioActive covers every other clip block (Phase 3's
+            // relaxation). Both mean the same thing here: clips own the room.
+            if (this.deterministicBreathing || this.scriptedAudioActive) {
               msg.delta = undefined as unknown as string;
               break;
             }
@@ -807,16 +1551,17 @@ class SamsaraRealtimeService {
 
         case "response.done":
           this.hasActiveResponse = false;
-          if (this.pendingBodyHandoff && !this.isSessionEnding) {
+          // Phase 3's turn (if this was one) is over, so the confirm button may
+          // be tapped again for the next place.
+          this.relaxationTurnActive = false;
+          if (this.pendingSessionClose) {
+            // That was the closing turn. Nothing follows it but the ending.
+            this.finishAfterClosingLine();
+          } else if (this.pendingBodyHandoff && !this.isSessionEnding) {
             // She just finished the grounding->body hand-off line. Phase 3 is
             // driven, not waited for: kick it off instead of arming the dead-air
             // guard (there is nothing for the user to answer yet).
             this.startBodyPhase();
-          } else if (this.pendingReframeHandoff && !this.isSessionEnding) {
-            // She just finished the Phase 3 relaxation, which asked nothing and
-            // offered no mic. Drive Phase 4 rather than waiting on a user who
-            // has no way to reply.
-            this.startReframePhase();
           } else {
             // Samsara just finished a turn, so from here we are WAITING on the
             // user. Arm the dead-air guard (see scheduleSilenceNudge).
@@ -940,15 +1685,15 @@ class SamsaraRealtimeService {
 
 VOICE: A warm, gentle woman. Speak VERY softly, slowly and kindly — a caring, tender presence beside the user. Never flat, clipped or robotic. Never repeat a phrase you have already used this session.
 
-PHASE 1 — BREATHE: Say NOTHING until the app asks you to speak — the user taps a button first (they have no microphone here). When asked, your ENTIRE turn is this one line: "Hey... ${namePart}I am here with you. We will start with a simple breathing practice, and then move on to some grounding and relaxation and reframing." — a soft "Hey", a ~1 second pause, then the name, then continue gently through the rest. Then STOP: nothing after it, and no question of any kind (no "Are you ready?", no talk-or-breathe choice, nothing about how they feel). Do NOT count or begin the breathing yourself — the app runs the whole program with its own recorded voice the moment you finish that line, and you stay MUTED for all of it. You will be told when it has finished.
+PHASE 1 — BREATHE: Say NOTHING until the app asks you to speak — the user taps a button first (they have no microphone here). When asked, your ENTIRE turn is three words: "Hey... ${namePart}" — a soft "Hey", a ~1 second pause, then their name, warmly. Nothing else: the app then speaks the rest of the greeting itself, in your voice, from pre-recorded audio ("I am here with you. We will start with a simple breathing practice, and then move on to some grounding and relaxation and reframing."), so anything you add after their name talks over it. No question of any kind (no "Are you ready?", no talk-or-breathe choice, nothing about how they feel). Do NOT count or begin the breathing yourself — the app runs the whole program with its own recorded voice, and you stay MUTED for all of it. You will be told when it has finished.
 
 FROM PHASE 2 ONWARDS: speak even more softly and slowly than in Phase 1, and ask ONE question per turn — ask it, then STOP and end your turn and wait in silence for their reply. You cannot pause mid-sentence to listen, so ending the turn IS how you listen. Never run several steps together and never answer your own question.
 
 PHASE 2 — GROUNDING: Then guide grounding, ONE question per turn: "Look around. Tell me 5 things you can see." → "And what are the two things closest to you right now — the nearest things within reach of your hands?" → TEXTURE (what those TWO things feel like, one per turn) → 2 you can hear → 2 you can smell, ending there — there is NO taste step, never ask what they can taste. Ask what is WITHIN REACH before asking about texture; never pick the objects yourself out of the 5 they could see, since most of those are across the room and asking them to touch something unreachable makes them feel unheard. Two textures only, then move on. Ask for the TEXTURE, not the object, and if they just say "nice" narrow it for them ("Cool, or warm? Smooth, or rough?"). ALWAYS say something back about what they actually said before the next question — every single reply, with no exceptions, even when the answer is short, vague or "I don't know". Never a bare "Good." and never open a turn with the next question. COUNT what they gave you: if they named fewer than you asked for, do not move on — FIRST picture the scene back to them from what they DID name, as a place rather than a list ("A lamp, your mug, the window. So there's a bit of light beside you, and something warm in your hands."), THEN gently invite the rest ("That's three. Two more — what else is in front of you? Even something small."). At most twice per step, then let it go kindly. THE LAST TURN OF GROUNDING IS COMPULSORY: before handing them on, take everything they gave you across the whole exercise — what they could see, the two things within reach, how those felt, what they could hear, what they could smell — and say their place back to them as a couple of warm sentences, a picture of somewhere safe they are sitting in right now rather than a list or a summary ("So here you are. A little lamp beside you, the rain on the window... a warm mug in your hands, that low hum from the fridge. That's your room, right now — and it's a good place to be."). Use only their own words and things, never add an object they did not name, and never make it a tally of what they managed. Then close it in EXACTLY this order, every session: first the line "You are safe right now." on its own, then ONE short warm line of adjectives about the PLACE (calm, quiet, warm, soft, still — about where they are, never about how well they did): "You are safe right now. It's a quiet, warm little room — and it's yours." Never skip the safety line and never let the adjectives come before it. Then end that turn on the VERBATIM line "We'll now move to some physical relaxation." and stop there.
 
-PHASE 3 — BODY: ONE place per turn, and the USER paces it — there is no microphone, they have a "Done" button and tap it when they have finished with the place you just gave them. So give one place, stop, and end your turn; the app comes back to you for the next. Ask NOTHING, and never ask them to tell you when they are done — the button does that. No counting and no tensing: never "hold... two... three", and never ask them to raise, squeeze or clench anything; this is noticing tension that is already there and letting it go. Four places in order, one per turn — SHOULDERS (notice where they are, let them drop), EYEBROWS (let the brow and the space between the eyes smooth out), JAW (let the teeth come apart, let it hang loose), FINGERS (let the hands untense and fall open). Each turn: name the place, invite the softening, one short line about how the release feels — three sentences at most, slowly. Then a final closing turn gathering all four and widening it to the whole body — their open hands, loose jaw, smooth brow, low shoulders, and let that softness spread everywhere else they were holding. Then stop, and ask nothing.
+PHASE 3 — BODY: You say NOTHING in this phase. The app plays it from pre-recorded audio in your voice — four places (shoulders, eyebrows, jaw, fingers) paced by a "Done" button, then a closing line gathering all four — and you stay MUTED throughout, exactly as you do for the breathing. Do not speak, do not offer a place, do not summarise, and ask nothing. You will be told when it has finished.
 
-PHASE 4 — REFRAME: "Your body is so much calmer now. What's been on your mind?" Reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on — still one per turn, then wait.
+PHASE 4 — REFRAME: The opening question is also pre-recorded and the app speaks it, in your voice: "Your body is so much calmer now. So tell me what's been on your mind — talking about it helps, and I might be able to offer you a different way of looking at it. You've got about a minute, and it's yours." Treat it as something YOU said: do not repeat it and do not greet — just WAIT for their answer. Everything after that answer is yours, live: reference their situation, validate, unpack, reframe, empower. Questions are welcome from here on — still one per turn, then wait.
 
 Keep chatting supportively for as long as the session lasts. NEVER say goodbye and never announce that you are wrapping up — there is no closing message in this session: no "thank you for being with me", no "take care", no "be kind to yourself". The app ends the session on its own.
 
@@ -1068,79 +1813,215 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * Start the 300-second session timer
-   * Will extend by 60 seconds if cognitive phase hasn't been reached
-   * Also ensures cognitive phase gets at least 60 seconds once reached
+   * Start the session clock.
+   *
+   * THE CLOCK DOES NOT OWN THE SCRIPT. Phases 1-3 are a guided exercise with a
+   * natural end (breathe -> ground -> relax); only Phase 4 is an open-ended
+   * conversation that genuinely needs a time limit. So the clock's job is to end
+   * the REFRAME, not to end the session wherever it happens to be.
+   *
+   * It used to be the other way round: a hard 300s stop, with ONE 60s extension
+   * if the reframe hadn't been reached. That put an absolute ceiling of 6 minutes
+   * on a script that regularly needs longer — the breathing program alone is ~2
+   * minutes and grounding is seven or eight turns paced by the user — so the
+   * session would guillotine itself part-way through Phase 3, typically around
+   * the eyebrows. The user lost the relaxation AND the reframe, which is most of
+   * what they came for.
+   *
+   * Now SESSION_DURATION_MS is when we start LOOKING for an acceptable place to
+   * end, and considerEndingSession decides whether this is one.
    */
   private startSessionTimer() {
     if (__DEV__)
-      console.log("[RealtimeVoice] Starting 300-second session timer");
+      console.log(
+        `[RealtimeVoice] Session clock started (looking to end from ${SESSION_DURATION_MS / 1000}s)`,
+      );
 
-    // Notify AI to wrap up 30 seconds before end
-    const wrapUpTime = SESSION_DURATION_MS - 30000;
-
-    this.wrapUpTimer = setTimeout(() => {
-      if (this.isConnected && !this.isSessionEnding) {
-        // Check if we should extend the session
-        const shouldExtend =
-          !this.hasExtendedSession &&
-          // Extend if cognitive phase not reached yet
-          (!this.hasReachedCognitivePhase ||
-            // Or extend if cognitive phase just started and needs more time
-            (this.hasReachedCognitivePhase &&
-              Date.now() - this.cognitivePhaseStartTime <
-                SamsaraRealtimeService.MIN_COGNITIVE_PHASE_MS));
-
-        if (shouldExtend) {
-          const reason = !this.hasReachedCognitivePhase
-            ? "Cognitive phase not reached"
-            : "Cognitive phase needs more time";
-          if (__DEV__)
-            console.log(
-              `[RealtimeVoice] ${reason} - extending session by 60 seconds`,
-            );
-          this.hasExtendedSession = true;
-
-          // Cancel the original session end timer
-          if (this.sessionTimer) {
-            clearTimeout(this.sessionTimer);
-          }
-
-          // Reschedule session end for 90 seconds later. Nothing is scheduled
-          // for the 30 seconds before it any more: the session ends silently, so
-          // there is no wrap-up line to warn her about (see endSessionSilently).
-          this.sessionTimer = setTimeout(() => {
-            if (this.isConnected && !this.isSessionEnding) {
-              if (__DEV__)
-                console.log("[RealtimeVoice] Extended session time complete");
-              this.isSessionEnding = true;
-              this.endSessionSilently();
-            }
-          }, 90000); // 90 seconds from now
-
-          return;
-        }
-        // Nothing is said at T-30 any more — the session ends silently, so
-        // there is no wrap-up to announce. The timer still runs because the
-        // extend decision above lives in it.
-        if (__DEV__) console.log("[RealtimeVoice] Session ending soon");
-      }
-    }, wrapUpTime);
-
-    // End session after full duration
-    this.sessionTimer = setTimeout(() => {
-      if (this.isConnected && !this.isSessionEnding) {
-        if (__DEV__) console.log("[RealtimeVoice] Session time complete");
-        this.isSessionEnding = true;
-        this.endSessionSilently();
-      }
-    }, SESSION_DURATION_MS);
+    // SESSION_DURATION_MS is when we START LOOKING for a good place to end, not
+    // when we end. From there considerEndingSession re-asks every
+    // SESSION_END_POLL_MS until the answer is yes.
+    this.sessionTimer = setTimeout(
+      () => this.considerEndingSession(),
+      SESSION_DURATION_MS,
+    );
 
     // ANDROID MEMORY FIX: Start keepalive and memory monitoring
     this.startKeepalive();
     if (Platform.OS === "android") {
       this.startAndroidMemoryMonitor();
     }
+  }
+
+  /**
+   * "May the session end now?" Asked once the nominal duration is up, then again
+   * every SESSION_END_POLL_MS until the answer is yes. See startSessionTimer.
+   */
+  private considerEndingSession() {
+    // Callable from anywhere (the poll, or the moment Phase 4's minute runs out),
+    // so retire any pending poll rather than ending up with two chains.
+    if (this.sessionTimer) {
+      clearTimeout(this.sessionTimer);
+      this.sessionTimer = null;
+    }
+    if (!this.isConnected || this.isSessionEnding) return;
+
+    const blocked = this.sessionEndBlockedReason();
+    if (blocked) {
+      if (__DEV__)
+        console.log(`[RealtimeVoice] Not ending yet - ${blocked}`);
+      this.sessionTimer = setTimeout(
+        () => this.considerEndingSession(),
+        this.nextEndPollDelay(),
+      );
+      return;
+    }
+
+    // The session does not just stop any more: she gets ONE closing turn first,
+    // and the session ends when THAT has finished playing (see sendClosingLine).
+    // Crisis is the exception — checkForEmergencyContent owns the ending there,
+    // and a "talk to someone you trust" line after a crisis referral would be
+    // grotesque.
+    if (
+      this.variant === "test" &&
+      !this.isEmergencyEnding &&
+      !this.closingLineRequested
+    ) {
+      this.sendClosingLine();
+      this.sessionTimer = setTimeout(
+        () => this.considerEndingSession(),
+        this.nextEndPollDelay(),
+      );
+      return;
+    }
+
+    if (__DEV__) console.log("[RealtimeVoice] Session complete - ending");
+    this.isSessionEnding = true;
+    this.endSessionSilently();
+  }
+
+  /**
+   * How long to wait before re-asking. Coarse while we are merely watching for
+   * the session to reach a natural end, tight once Phase 4's minute is spent and
+   * the only thing left is to catch the gap after her last answer — 15 seconds of
+   * silence there would read as the app having hung.
+   */
+  private nextEndPollDelay(): number {
+    return this.isReframeBudgetSpent()
+      ? SamsaraRealtimeService.CLOSING_POLL_MS
+      : SamsaraRealtimeService.SESSION_END_POLL_MS;
+  }
+
+  /**
+   * Why the session may not end right now — or null if it may.
+   *
+   * Ordered most-important first:
+   *  - the hard ceiling beats everything, so a session nobody is participating
+   *    in can't hold a realtime socket open forever;
+   *  - the guided exercise (phases 1-3) is never cut off part-way. It is short,
+   *    it is scripted, and it ends on its own;
+   *  - the reframe gets its full REFRAME_BUDGET_MS of speaking time;
+   *  - the closing turn, once asked for, is always delivered in full;
+   *  - and we never end in the middle of anyone's sentence.
+   */
+  private sessionEndBlockedReason(): string | null {
+    const elapsed = Date.now() - this.sessionStartTime;
+    if (elapsed >= SamsaraRealtimeService.SESSION_HARD_MAX_MS) return null;
+
+    // The closing turn has been asked for but hasn't landed yet. This outranks
+    // the checks below: once she has been told to say goodbye, the session must
+    // not end until she has.
+    if (this.pendingSessionClose) return "closing line not delivered";
+
+    // The scripted exercise is still running. "reframe" is the only phase the
+    // clock is allowed to end, and it is reached deterministically (see
+    // sendReframeOpener), so this cannot strand the session.
+    if (this.variant === "test" && this.sessionPhase !== "reframe") {
+      return `still in phase "${this.sessionPhase}"`;
+    }
+
+    if (!this.hasReachedCognitivePhase) return "reframe not started";
+    // The budget is measured from the user's first tap, so a long silence
+    // before they begin cannot eat it. If they never begin, the hard ceiling
+    // checked at the top of this method is what ends the session.
+    if (this.reframeBudgetStartMs === null) return "reframe budget not begun";
+    const inReframe = Date.now() - this.reframeBudgetStartMs;
+    if (inReframe < SamsaraRealtimeService.REFRAME_BUDGET_MS) {
+      return `reframe has had ${Math.round(inReframe / 1000)}s`;
+    }
+
+    // Don't cut her off mid-sentence; the next poll will catch the gap. This is
+    // also what lets a rant that ran past the minute still get its answer: the
+    // turn is in flight, so the close waits for it.
+    if (this.isPlayingAudio || this.hasActiveResponse) return "still speaking";
+    // Nor mid-answer.
+    if (this.micCaptureOpen || this.isUserSpeaking) return "user is speaking";
+
+    return null;
+  }
+
+  /**
+   * Ask for the ONE closing turn, then end once it has been spoken.
+   *
+   * WHY THIS EXISTS. The session used to just stop — the clock ran out and the
+   * socket closed mid-conversation, deliberately, because letting the model
+   * decide when to wrap up made it sign off early and repeatedly. That rule
+   * (never say goodbye) solved the wrong half of the problem: the model still
+   * should not CHOOSE to end, but the session does need an ending.
+   *
+   * So the app chooses, and she speaks it. Same driven-turn shape as
+   * startBodyPhase / sendReframeOpener: request the turn, wait for the audio to
+   * genuinely drain, then move on — here, into the aftercare flow, whose next
+   * screen (CareLink) is exactly the reach-out this line asks for.
+   */
+  private sendClosingLine() {
+    if (!this.isConnected || !this.ws) return;
+    this.closingLineRequested = true;
+    this.pendingSessionClose = true;
+    // No new user turns from here — the conversation is over, she is closing it.
+    this.stopReframeCountdown(true);
+    if (__DEV__) console.log("[RealtimeVoice] Reframe complete - closing turn");
+    this.sendEvent({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "system",
+        content: [
+          {
+            type: "input_text",
+            text:
+              "[SYSTEM: closing] This is the LAST thing you will say. Do not ask anything, and do not start a new thread of conversation. " +
+              "In a few unhurried sentences: land the perspective you offered them once more, in their own situation and their own words, then send them to a person. " +
+              "Do NOT suggest any other action, do NOT list steps, and do NOT say you will be here or that you are always available.\n\n" +
+              "END WITH THESE WORDS, as your final sentences, essentially verbatim — a word may bend to fit what came before, but the meaning and the warmth must not:\n\n" +
+              `"${CLOSING_REACH_TEXT}"\n\n` +
+              "Then stop.",
+          },
+        ],
+      },
+    });
+    this.sendEvent({ type: "response.create" });
+  }
+
+  /**
+   * The closing turn has finished GENERATING. Let it finish playing, then end.
+   * Fired from response.done, like the other driven seams.
+   */
+  private finishAfterClosingLine() {
+    if (!this.isConnected || this.isEmergencyEnding) return;
+    void (async () => {
+      // pendingSessionClose deliberately stays TRUE across this await. It is what
+      // sessionEndBlockedReason uses to refuse to end, and the end poll is still
+      // ticking every CLOSING_POLL_MS — clearing it before the settle would let
+      // that poll end the session in the middle of the very line we are waiting
+      // for. It is cleared below, together with the flag that stops the poll.
+      await this.settleBeforeNextTurn(SamsaraRealtimeService.CLOSING_SEAM_GAP_MS);
+      if (!this.isConnected || this.isSessionEnding) return;
+      if (__DEV__)
+        console.log("[RealtimeVoice] Closing line delivered - ending session");
+      this.pendingSessionClose = false;
+      this.isSessionEnding = true;
+      this.endSessionSilently();
+    })();
   }
 
   /**
@@ -1283,10 +2164,11 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
 
   /**
    * Begin a user turn: called when the user presses (and holds) the speak
-   * button. If Samsara is mid-speech, interrupt it first, then clear any
-   * stale input buffer and start streaming the user's audio. Audio is only
-   * appended while `isUserSpeaking` is true (see streamAudioToOpenAI /
-   * Android onAudioStream).
+   * button. If Samsara is mid-speech, interrupt it first, then clear any stale
+   * input buffer and OPEN THE MICROPHONE for this turn.
+   *
+   * The mic's whole life is this press and the matching release — there is no
+   * always-on recorder to gate any more (see startTurnRecording).
    */
   beginUserTurn() {
     if (!this.isConnected || !this.ws) return;
@@ -1294,11 +2176,34 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     // the scripted clips own the audio — ignore a stray press of the speak
     // button so the user's mic never streams over the breathing cues.
     if (this.deterministicBreathing) return;
+    // Belt-and-braces on the phase gate: the screen does not render a speak
+    // button in Phase 1 or Phase 3, so a press here means something is out of
+    // sync. Refuse rather than open a mic the phase has no use for.
+    if (!this.phaseAllowsMic()) {
+      if (__DEV__)
+        console.log(
+          `[RealtimeVoice] Speak button ignored - no mic in phase "${this.sessionPhase}"`,
+        );
+      return;
+    }
 
     // The user is answering — cancel the dead-air nudge and forget the count,
     // so a later pause gets the full allowance again.
     this.clearSilenceNudge();
     this.consecutiveSilenceNudges = 0;
+
+    // Barge in over a PRE-RENDERED line the same way the block below barges in
+    // over a live one. The only clip that plays while a mic exists is Phase 4's
+    // opener (Phases 1 and 3 have no speak button, and phaseAllowsMic already
+    // refused above), and an eager user talking over it must not end up
+    // recording against her voice. A clip carries no server response to cancel,
+    // so silencing the stream is the whole of it.
+    if (this.isClipSpeaking()) {
+      this.clipPlaybackUntilMs = 0;
+      this.scriptedAudioActive = false;
+      void clipPlayer.stopCurrent();
+      void this.applyLiveSoundConfig();
+    }
 
     // If Samsara is speaking, barge in: stop local playback and cancel the
     // in-flight server response. Only send response.cancel when the server
@@ -1317,8 +2222,21 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     // turn) so this turn starts clean.
     this.sendEvent({ type: "input_audio_buffer.clear" });
 
+    // PHASE 4'S MINUTE STARTS HERE, on the first tap only. The budget is time
+    // to SAY what is wrong, so it is counted from the moment they take the mic;
+    // every later turn in the phase runs against the same clock.
+    if (this.sessionPhase === "reframe" && this.reframeBudgetStartMs === null) {
+      this.reframeBudgetStartMs = Date.now();
+      if (__DEV__)
+        console.log("[RealtimeVoice] Reframe minute started (first mic open)");
+      this.startReframeCountdown();
+    }
+
     this.isUserSpeaking = true;
     this.userTurnStartMs = Date.now();
+    // OPEN THE MIC. This is the only place a recorder is created: the mic
+    // exists for the duration of one held button and nothing longer.
+    void this.startTurnRecording(++this.micTurnSeq);
     if (__DEV__) console.log("[RealtimeVoice] User turn begin (hold-to-speak)");
   }
 
@@ -1333,13 +2251,38 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
 
     const heldMs = Date.now() - this.userTurnStartMs;
     this.isUserSpeaking = false;
+    // Claim the turn id NOW, so a startTurnRecording still coming up from the
+    // press finds its turn already gone and closes itself instead of leaving a
+    // mic open after release.
+    this.micTurnSeq++;
 
     if (heldMs < SamsaraRealtimeService.MIN_USER_TURN_MS) {
       if (__DEV__)
         console.log(`[RealtimeVoice] User turn too short (${heldMs}ms) - discarding`);
       this.sendEvent({ type: "input_audio_buffer.clear" });
+      void this.stopTurnRecording({ flush: false });
       return;
     }
+
+    // Everything from here has to wait for the mic to close, so it is ordered
+    // behind that in finishUserTurn.
+    void this.finishUserTurn(heldMs);
+  }
+
+  /**
+   * Release path for a turn long enough to be real: close the mic (which
+   * flushes the tail of the hold), then commit the audio and ask for a reply.
+   *
+   * Async ONLY because closing the mic is. The commit has to come after it: the
+   * final fraction of a second of speech is still in the recorder when the
+   * finger lifts, and committing first would cut the last syllable off every
+   * single answer.
+   */
+  private async finishUserTurn(heldMs: number) {
+    await this.stopTurnRecording({ flush: true });
+
+    // The session may have ended while the mic was closing.
+    if (!this.isConnected || !this.ws) return;
 
     // Manual turn detection: commit the buffer (keeps the user's "yes" in
     // conversation history), then explicitly request a response (the server
@@ -1372,21 +2315,137 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   cancelUserTurn() {
     if (!this.isConnected || !this.ws) return;
     this.isUserSpeaking = false;
+    this.micTurnSeq++;
     this.sendEvent({ type: "input_audio_buffer.clear" });
+    void this.stopTurnRecording({ flush: false });
     if (__DEV__) console.log("[RealtimeVoice] User turn cancelled");
   }
 
+  // ============================================
+  // MICROPHONE LIFECYCLE (turn-scoped)
+  // ============================================
+
   /**
-   * Start recording audio from microphone
-   * Recording runs continuously and streams to OpenAI for interrupt detection
-   * iOS: Uses expo-av with LinearPCM
-   * Android: Uses expo-audio-stream for proper PCM support
+   * Ask for microphone permission WITHOUT opening the microphone.
+   *
+   * Called once when the session starts, purely so the first press of the speak
+   * button isn't swallowed by a system permission dialog. Getting permission is
+   * not the same as recording — nothing is captured until beginUserTurn.
    */
-  private async startAudioRecording() {
+  private async primeMicPermission() {
+    try {
+      await Audio.requestPermissionsAsync();
+    } catch {
+      // Ignore — the real request happens again when the mic actually opens,
+      // and a denial surfaces there.
+    }
+  }
+
+  /**
+   * OPEN the microphone for exactly one user turn.
+   *
+   * WHY TURN-SCOPED. This used to run once at session.created and stay open for
+   * the whole session, with only the *sending* gated on isUserSpeaking. That
+   * meant the mic captured every phase — Phase 1's breathing cues, Phase 3's
+   * relaxation, every one of Samsara's own answers — into a single ever-growing
+   * file, and each user turn shipped the whole backlog since the last release.
+   * By Phase 2 that was minutes of audio (mostly Samsara's own voice) per turn,
+   * re-read and re-decoded off disk 20x a second, which starved the JS thread
+   * that also pumps the WebSocket — so her replies arrived too late to play and
+   * cut out mid-sentence. See streamAudioToOpenAI.
+   *
+   * Now: open on press, close on release, delete the file. The mic captures the
+   * user answering a question and nothing else, and no audio outlives the turn
+   * it belongs to.
+   *
+   * `turn` is the id claimed by the press. Native start-up is not instant, so by
+   * the time it finishes the turn may already be over (a fast tap) or the phase
+   * may have moved on — in which case we close what we just opened.
+   */
+  private async startTurnRecording(turn: number) {
+    this.micCaptureOpen = true;
+    try {
+      if (Platform.OS === "android") {
+        await this.startAndroidRecording();
+      } else {
+        await this.startIOSRecording();
+      }
+    } catch (error) {
+      if (__DEV__) console.error("[RealtimeVoice] Mic open failed:", error);
+      this.micCaptureOpen = false;
+      return;
+    }
+
+    if (turn !== this.micTurnSeq) {
+      if (__DEV__)
+        console.log("[RealtimeVoice] Mic opened for a turn already over - closing");
+      await this.stopTurnRecording({ flush: false });
+    }
+  }
+
+  /**
+   * CLOSE the microphone and destroy this turn's recording.
+   *
+   * `flush` drains whatever the poller hasn't sent yet and appends it, so the
+   * end of the hold isn't lost. It is false on the paths that are throwing the
+   * audio away anyway (an accidental tap, a drag-off, a phase change).
+   *
+   * Idempotent — safe to call when no mic is open, which is most of the session.
+   */
+  private async stopTurnRecording({ flush }: { flush: boolean } = { flush: false }) {
+    if (this.audioStreamInterval) {
+      clearInterval(this.audioStreamInterval);
+      this.audioStreamInterval = null;
+    }
+
     if (Platform.OS === "android") {
-      await this.startAndroidRecording();
-    } else {
-      await this.startIOSRecording();
+      if (this.androidRecordingSubscription) {
+        this.androidRecordingSubscription.remove();
+        this.androidRecordingSubscription = null;
+      }
+      try {
+        await ExpoPlayAudioStream.stopRecording();
+      } catch {
+        // Ignore - may not be recording
+      }
+      this.micCaptureOpen = false;
+      this.isRecording = false;
+      return;
+    }
+
+    // iOS: stop first so the WAV is finalised on disk, THEN read the tail (a
+    // finalised file is the only way to be sure we have every byte), then bin
+    // the file. Nothing of this turn survives the turn.
+    const recording = this.recording;
+    this.recording = null;
+    let uri: string | null = null;
+    if (recording) {
+      uri = recording.getURI() ?? null;
+      try {
+        await recording.stopAndUnloadAsync();
+      } catch {
+        // Ignore - may already be stopped
+      }
+    }
+
+    if (flush && uri) {
+      // Joins the end of the tick chain, so any tick still in flight finishes
+      // (and advances the cursor) before we read what is left.
+      await this.queueMicTick(uri);
+    }
+
+    this.micCaptureOpen = false;
+    this.isRecording = false;
+    // Reset the cursor: the next turn is a brand new file starting at zero.
+    this.lastFileSize = 0;
+    this.wavDataStart = 44;
+
+    // Fire-and-forget: nothing waits on the delete, and the release path is
+    // already holding up the commit (and so the reply) until the mic is closed.
+    if (uri) {
+      FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {
+        // Ignore - the OS clears the cache directory anyway
+      });
     }
   }
 
@@ -1431,9 +2490,11 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         encoding: "pcm_16bit",
         interval: 250, // 250ms = 4 chunks/sec (vs 10 at 100ms) - reduces memory pressure
         onAudioStream: async (event: AudioDataEvent) => {
-          // Early exit if disconnected or user isn't holding the speak button.
-          // PUSH-TO-TALK: only stream audio while the user is actively speaking.
-          if (!this.isConnected || !this.isUserSpeaking) return;
+          // The recorder only exists for the duration of one held button (see
+          // startTurnRecording), so every callback here belongs to a real user
+          // turn. micCaptureOpen (not isUserSpeaking) is the gate so the last
+          // chunk, which lands just after the finger lifts, still gets sent.
+          if (!this.isConnected || !this.micCaptureOpen) return;
 
           // Send all audio to OpenAI - earpiece mode reduces echo
           // so we don't need throttling, and VAD can detect interrupts properly
@@ -1458,7 +2519,8 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * iOS recording using expo-av (unchanged - works perfectly with LinearPCM)
+   * iOS recording using expo-av (LinearPCM). ONE recorder per user turn — see
+   * startTurnRecording for why this is no longer session-scoped.
    */
   private async startIOSRecording() {
     // If already recording, don't restart
@@ -1483,15 +2545,16 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       this.recording = null;
     }
     this.isRecording = false;
+    // A fresh file for a fresh turn: the cursor and the header offset both
+    // belong to the recording we are about to make, not the last one.
+    this.lastFileSize = 0;
+    this.wavDataStart = 44;
 
     try {
-      // Ensure recording mode is enabled
-      await Audio.setAudioModeAsync({
-        allowsRecordingIOS: true,
-        playsInSilentModeIOS: true,
-        staysActiveInBackground: false,
-      });
-
+      // NOTE: deliberately NOT calling setAudioModeAsync here. The session-wide
+      // audio mode (set once in initAudio) already has allowsRecordingIOS, and
+      // re-applying it on every press re-routes the audio session mid-session,
+      // which is audible in the live AI's playback.
       const recordingOptions: Audio.RecordingOptions = {
         android: {
           extension: ".wav",
@@ -1522,10 +2585,12 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
 
       if (__DEV__) console.log("[RealtimeVoice] Recording started");
 
-      // Stream audio every 50ms for lower latency
+      // Stream audio every 100ms. Each tick now reads only the bytes recorded
+      // since the last one (see streamAudioToOpenAI), so this is a few KB of
+      // work per tick regardless of how long the session has been running.
       this.audioStreamInterval = setInterval(() => {
-        this.streamAudioToOpenAI();
-      }, 50);
+        void this.queueMicTick();
+      }, 100);
     } catch (error) {
       if (__DEV__) console.error("[RealtimeVoice] Recording error:", error);
       this.isRecording = false;
@@ -1553,47 +2618,71 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * Stream recorded audio to OpenAI (iOS only - Android streams via callback)
+   * Queue one capture tick behind the previous one. See micTickChain — this is
+   * the ONLY way streamAudioToOpenAI should be called.
    */
-  private async streamAudioToOpenAI() {
+  private queueMicTick(finalUri?: string): Promise<void> {
+    this.micTickChain = this.micTickChain
+      .then(() => this.streamAudioToOpenAI(finalUri))
+      .catch(() => {
+        // A failed tick must not break the chain for every tick after it.
+      });
+    return this.micTickChain;
+  }
+
+  /**
+   * Stream this turn's newly-recorded audio to OpenAI (iOS only — Android
+   * streams via the onAudioStream callback).
+   *
+   * INCREMENTAL BY CONTRACT. It reads ONLY the bytes written since the previous
+   * tick, using readAsStringAsync's position/length. It used to read and decode
+   * the ENTIRE recording every tick and then throw away all but the tail; since
+   * the recording was also session-long, by Phase 2 that was ~9MB read and
+   * base64-decoded twenty times a second. That saturated the JS thread the
+   * WebSocket runs on, so Samsara's audio arrived too late to play and her
+   * sentences cut out. Two things fix it: the recorder is now turn-scoped (see
+   * startTurnRecording), and this reads a window instead of a file.
+   *
+   * `finalUri` is passed by stopTurnRecording to flush the tail of the hold
+   * after the recorder has been unloaded — at that point `this.recording` is
+   * already gone, but the finalised file is still on disk.
+   */
+  private async streamAudioToOpenAI(finalUri?: string) {
     // Android uses expo-audio-stream callback, not this method
     if (Platform.OS === "android") return;
 
-    // PUSH-TO-TALK: only stream audio while the user is holding the speak
-    // button. Idle ambient audio is never appended to the input buffer.
-    if (!this.recording || !this.isConnected || !this.ws || !this.isUserSpeaking)
-      return;
+    const uri = finalUri ?? this.recording?.getURI();
+    if (!uri || !this.isConnected || !this.ws) return;
+    // Mid-turn ticks require an open mic. The release flush is exempt: it runs
+    // deliberately, once, after the mic has been closed.
+    if (!finalUri && !this.micCaptureOpen) return;
 
     try {
-      const uri = this.recording.getURI();
-      if (!uri) return;
-
       const fileInfo = await FileSystem.getInfoAsync(uri);
-      if (!fileInfo.exists || fileInfo.size === this.lastFileSize) return;
+      if (!fileInfo.exists) return;
+      const fileSize = fileInfo.size ?? 0;
 
-      // Read file as base64
-      const base64Data = await FileSystem.readAsStringAsync(uri, {
-        encoding: FileSystem.EncodingType.Base64,
-      });
-
-      // Decode to binary
-      const binaryStr = global.atob(base64Data);
-      const fileSize = binaryStr.length;
-
-      // Skip if file is too small
-      if (fileSize < 100) return;
-
-      // Parse WAV header on first read
+      // FIRST TICK of this turn: learn the real sample rate and where the PCM
+      // starts. Only the first 200 bytes are needed for that.
       if (this.lastFileSize === 0) {
+        if (fileSize < 200) return; // header not fully on disk yet
+        const header = global.atob(
+          await FileSystem.readAsStringAsync(uri, {
+            encoding: FileSystem.EncodingType.Base64,
+            position: 0,
+            length: 200,
+          }),
+        );
+
         // Find fmt chunk and parse sample rate
-        for (let i = 12; i < Math.min(fileSize - 8, 100); i++) {
-          if (binaryStr.substring(i, i + 4) === "fmt ") {
+        for (let i = 12; i < 100; i++) {
+          if (header.substring(i, i + 4) === "fmt ") {
             const fmtData = i + 8;
             this.actualSampleRate =
-              binaryStr.charCodeAt(fmtData + 4) |
-              (binaryStr.charCodeAt(fmtData + 5) << 8) |
-              (binaryStr.charCodeAt(fmtData + 6) << 16) |
-              (binaryStr.charCodeAt(fmtData + 7) << 24);
+              header.charCodeAt(fmtData + 4) |
+              (header.charCodeAt(fmtData + 5) << 8) |
+              (header.charCodeAt(fmtData + 6) << 16) |
+              (header.charCodeAt(fmtData + 7) << 24);
             if (__DEV__)
               console.log(
                 `[RealtimeVoice] Recording sample rate: ${this.actualSampleRate}Hz`,
@@ -1603,63 +2692,64 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         }
 
         // Find data chunk
-        for (let i = 12; i < Math.min(fileSize - 4, 200); i++) {
-          if (binaryStr.substring(i, i + 4) === "data") {
+        for (let i = 12; i < 196; i++) {
+          if (header.substring(i, i + 4) === "data") {
             this.wavDataStart = i + 8;
             break;
           }
         }
+
+        // Start the cursor at the PCM, so the header is never sent as audio.
+        this.lastFileSize = this.wavDataStart;
       }
 
-      // Calculate positions
-      const startPos =
-        this.lastFileSize > this.wavDataStart
-          ? this.lastFileSize
-          : this.wavDataStart;
+      const startPos = Math.max(this.lastFileSize, this.wavDataStart);
+      // Whole PCM16 samples only — a half sample would desync every byte after
+      // it. The remainder is picked up by the next tick.
+      let length = fileSize - startPos;
+      length -= length % 2;
+      // 480 bytes = 10ms at 24kHz mono. Below that it isn't worth a read; the
+      // release flush takes whatever is left.
+      if (length < 480 && !finalUri) return;
+      if (length <= 0) return;
 
-      if (fileSize > startPos + 480) {
-        // Extract new audio
-        let audioData = binaryStr.substring(startPos, fileSize);
+      let audioData = global.atob(
+        await FileSystem.readAsStringAsync(uri, {
+          encoding: FileSystem.EncodingType.Base64,
+          position: startPos,
+          length,
+        }),
+      );
+      // How much of the FILE this tick consumed. Captured before resampling,
+      // which changes the byte count but not the file position.
+      const consumed = startPos + length;
 
-        // Ensure even bytes
-        audioData = audioData.substring(
-          0,
-          audioData.length - (audioData.length % 2),
-        );
+      // Resample if the recorder didn't give us the rate we told the API to
+      // expect (see audioConfig's input.format.rate).
+      if (this.actualSampleRate !== 24000 && this.actualSampleRate > 0) {
+        audioData = this.resamplePCM16(audioData, this.actualSampleRate, 24000);
+      }
 
-        if (audioData.length > 0) {
-          // Resample if needed
-          if (this.actualSampleRate !== 24000 && this.actualSampleRate > 0) {
-            audioData = this.resamplePCM16(
-              audioData,
-              this.actualSampleRate,
-              24000,
-            );
-          }
-
-          // ECHO GATE: iOS only - Android trusts server VAD
-          if (this.isPlayingAudio && Platform.OS === "ios") {
-            const rms = this.calculateRMS(audioData);
-            if (rms < 2500) {
-              this.lastFileSize = fileSize;
-              return;
-            }
-            if (__DEV__)
-              console.log(
-                `[RealtimeVoice] Loud audio during playback (RMS: ${Math.round(rms)}) - user interrupting`,
-              );
-          }
-
-          const audioBase64 = global.btoa(audioData);
-
-          this.sendEvent({
-            type: "input_audio_buffer.append",
-            audio: audioBase64,
-          });
-
-          this.lastFileSize = fileSize;
+      // ECHO GATE: the mic is only open while the user holds the button, so the
+      // one way playback and capture overlap is a deliberate barge-in. Quiet
+      // audio there is Samsara leaking out of the speaker, not the user.
+      if (this.isPlayingAudio) {
+        const rms = this.calculateRMS(audioData);
+        if (rms < 2500) {
+          this.lastFileSize = consumed;
+          return;
         }
+        if (__DEV__)
+          console.log(
+            `[RealtimeVoice] Loud audio during playback (RMS: ${Math.round(rms)}) - user interrupting`,
+          );
       }
+
+      this.sendEvent({
+        type: "input_audio_buffer.append",
+        audio: global.btoa(audioData),
+      });
+      this.lastFileSize = consumed;
     } catch {
       // Silently ignore streaming errors
     }
@@ -1859,20 +2949,13 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    * speaks, the engine is already set up. See continueAfterBreathing.
    */
   private async applyLiveSoundConfig(): Promise<void> {
-    const key = "live:48000:voiceProcessing";
-    if (this.appliedSoundConfig === key) return;
-    // Optimistic, so a concurrent caller doesn't reconfigure in parallel.
-    this.appliedSoundConfig = key;
-    try {
-      await ExpoPlayAudioStream.setSoundConfig({
-        sampleRate: 48000,
-        playbackMode: "voiceProcessing", // Optimized for voice
-      });
-    } catch {
-      // Ignore config errors - will use defaults. Forget the key so the next
-      // call retries rather than trusting a config that never landed.
-      this.appliedSoundConfig = null;
-    }
+    // Memoised on this key in clipPlayer, alongside the clip config's own key.
+    // Errors are swallowed there and the key forgotten, so the next call
+    // retries rather than trusting a config that never landed.
+    await applyEngineConfig("live:48000:voiceProcessing", {
+      sampleRate: 48000,
+      playbackMode: "voiceProcessing", // Optimized for voice
+    });
   }
 
   /**
@@ -1916,7 +2999,21 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * Finalize streaming playback when response is complete
+   * Finalize streaming playback when response is complete: watch for the native
+   * queue to drain, and mark her as no longer speaking when it does.
+   *
+   * `isPlayingAudio` going false here is the ONE signal that a turn has actually
+   * finished coming out of the speaker, and the driven phase hand-offs wait on
+   * it (settleBeforeNextTurn) to decide when a phase is over. So this watch has
+   * to belong to exactly one response and die with it.
+   *
+   * IT USED TO LEAK. Every response added a chunk-played listener and armed a
+   * 30-second timer, and neither was ever cancelled — the timer's handle wasn't
+   * even kept. A Phase 2/3 exchange takes roughly 30 seconds, so an old timer
+   * routinely fired in the MIDDLE of a later response and declared it finished:
+   * her audio cut out, the UI dropped back to "listening", and any phase seam
+   * waiting on isPlayingAudio moved early. Now there is at most one watch, it is
+   * keyed to its own response, and it is always retired.
    */
   private async finalizeStreamingPlayback() {
     if (__DEV__) {
@@ -1925,28 +3022,54 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       );
     }
 
-    // Subscribe to know when playback finishes
-    const subscription = ExpoPlayAudioStream.subscribeToSoundChunkPlayed(
+    // Retire the previous response's watch before arming this one.
+    this.clearPlaybackWatch();
+
+    const responseId = this.currentResponseId;
+    const settle = (why: string) => {
+      // Guard: only ever act on the response this watch was armed for. If a new
+      // response has started (or playback was torn down), this watch is stale
+      // and must keep its hands off.
+      if (this.currentResponseId !== responseId) return;
+      if (__DEV__) console.log(`[RealtimeVoice] AI audio finished (${why})`);
+      this.clearPlaybackWatch();
+      this.isPlayingAudio = false;
+      this.isStreamingPlayback = false;
+      this.onSpeakingChange?.(false);
+    };
+
+    this.playbackDoneSubscription = ExpoPlayAudioStream.subscribeToSoundChunkPlayed(
       async (event) => {
-        if (event.isFinal) {
-          if (__DEV__) console.log("[RealtimeVoice] AI audio finished (streaming)");
-          this.isPlayingAudio = false;
-          this.isStreamingPlayback = false;
-          this.onSpeakingChange?.(false);
-          subscription.remove();
-        }
+        if (event.isFinal) settle("streaming");
       }
     );
 
-    // Safety timeout - if no final event in 30s, clean up anyway
-    setTimeout(() => {
-      if (this.isStreamingPlayback && this.currentResponseId) {
-        this.isPlayingAudio = false;
-        this.isStreamingPlayback = false;
-        this.onSpeakingChange?.(false);
-        subscription.remove();
+    // Safety net only - if the native "queue drained" event never arrives, don't
+    // leave her marked as speaking forever.
+    this.playbackDoneTimeout = setTimeout(
+      () => settle("timeout"),
+      SamsaraRealtimeService.PLAYBACK_WATCH_MAX_MS,
+    );
+  }
+
+  /**
+   * Retire the current playback watch (listener + safety timer). Idempotent, and
+   * the only place either is torn down — see finalizeStreamingPlayback for why
+   * leaving one behind is actively harmful.
+   */
+  private clearPlaybackWatch() {
+    if (this.playbackDoneSubscription) {
+      try {
+        this.playbackDoneSubscription.remove();
+      } catch {
+        // Ignore
       }
-    }, 30000);
+      this.playbackDoneSubscription = null;
+    }
+    if (this.playbackDoneTimeout) {
+      clearTimeout(this.playbackDoneTimeout);
+      this.playbackDoneTimeout = null;
+    }
   }
 
   /**
@@ -1954,6 +3077,11 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    */
   private async stopStreamingPlayback() {
     if (!this.currentResponseId) return;
+
+    // This turn is over by force, so its "playback finished" watch is moot —
+    // and a watch left armed here is exactly the one that used to fire during a
+    // LATER response and cut it off (see finalizeStreamingPlayback).
+    this.clearPlaybackWatch();
 
     try {
       await ExpoPlayAudioStream.clearSoundQueueByTurnId(this.currentResponseId);
@@ -2220,6 +3348,9 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         "[RealtimeVoice] Grounding complete - starting relaxation (Phase 3)",
       );
     this.relaxationStep = 0;
+    this.relaxationClosing = false;
+    this.relaxationTurnActive = false;
+    this.setRelaxationPoint(null);
     // Let the whole closing turn — the summary AND "We'll now move to some
     // physical relaxation." — finish playing, and leave a beat, before anything
     // Phase 3 happens. See settleBeforeNextTurn.
@@ -2231,12 +3362,57 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       if (this.isSessionEnding || this.isEmergencyEnding) return;
       // Something else already advanced us (or ended the session).
       if (this.sessionPhase !== "grounding") return;
+      // Backstop: normally a no-op because continueAfterBreathing warmed these
+      // minutes ago, and preload dedupes per clip. Only does real work if that
+      // warm failed — better a brief pause here than a silent Phase 3.
+      await clipPlayer
+        .preload([...RELAXATION_CLIPS, ...REFRAME_CLIPS])
+        .catch(() => {});
       // NOW move the phase: this is what swaps the screen over to Phase 3, so it
       // waits until Phase 2 has genuinely finished speaking rather than firing
       // the moment the transition line was heard mid-sentence.
       this.setSessionPhase("body");
+      // Phase 3 speaks entirely from clips and has no microphone, so this is the
+      // one window in the session where swapping the model is inaudible. Fired
+      // and not awaited: the relaxation must start now, and the reconnect has
+      // the whole phase to land.
+      this.modelSwapPromise = this.swapToReframeModel();
       this.speakRelaxationStep();
     })();
+  }
+
+  /** True while a pre-rendered clip's audio is still sounding. */
+  private isClipSpeaking(): boolean {
+    return Date.now() < this.clipPlaybackUntilMs;
+  }
+
+  /**
+   * Speak ONE pre-rendered line, resolving when its audio has actually finished
+   * — not when it was handed to the engine.
+   *
+   * Two things make this different from asking the live model to speak:
+   *
+   * 1. There is no response.done. Every phase hand-off in this file is driven
+   *    off that event (or off settleBeforeNextTurn watching isPlayingAudio,
+   *    which only tracks the LIVE playback path). A clip sets neither, so the
+   *    measured WAV duration is the completion signal, and callers await this.
+   * 2. The clips need their own engine config (see clipPlayer.ensureSoundConfig
+   *    — iOS plays them in "regular" mode because voiceProcessing's AGC ducks
+   *    pre-rendered audio). That config is memoised against the live one, so
+   *    the first clip pays for it and the rest are free.
+   */
+  private async speakClip(name: ClipName): Promise<void> {
+    this.scriptedAudioActive = true;
+    await clipPlayer.ensureSoundConfig();
+    const durationMs = clipPlayer.durationMs(name) ?? 0;
+    this.clipPlaybackUntilMs = Date.now() + durationMs;
+    await clipPlayer.play(name);
+    // play() returns at ENQUEUE. Wait out the remainder of the measured
+    // duration so the caller resolves when the room is actually quiet again.
+    const remainingMs = this.clipPlaybackUntilMs - Date.now();
+    if (remainingMs > 0) {
+      await new Promise<void>((resolve) => setTimeout(resolve, remainingMs));
+    }
   }
 
   /**
@@ -2251,9 +3427,20 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     if (!this.isConnected || !this.ws) return;
     if (this.sessionPhase !== "body") return;
     if (this.isSessionEnding || this.isEmergencyEnding) return;
+    // The closing summary is the last thing Phase 3 says and the app drives what
+    // follows it. There is nothing left for this button to advance.
+    if (this.relaxationClosing) return;
+    // One tap per place — see relaxationTurnActive.
+    if (this.relaxationTurnActive) return;
     // Still talking — ignore the tap rather than speaking over herself. The UI
     // disables the button while she speaks; this is the guard behind it.
+    //
+    // isClipSpeaking is the clip-path arm of this guard: Phase 3's lines are
+    // pre-rendered, so they set neither hasActiveResponse nor isPlayingAudio
+    // (both belong to the live response path). Without it every tap would be
+    // accepted and the user could run straight through the whole phase.
     if (this.hasActiveResponse || this.isPlayingAudio) return;
+    if (this.isClipSpeaking()) return;
     this.speakRelaxationStep();
   }
 
@@ -2268,31 +3455,18 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       return;
     }
     this.relaxationStep++;
-    const isFirst = this.relaxationStep === 1;
+    // The button now confirms this exact place ("Relaxed Shoulders"), so it is
+    // set as she is asked to speak it, not when she finishes.
+    this.setRelaxationPoint(point.doneLabel);
+    this.relaxationTurnActive = true;
     if (__DEV__)
-      console.log(`[RealtimeVoice] Relaxation point: ${point.key}`);
-    this.sendEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "system",
-        content: [
-          {
-            type: "input_text",
-            text:
-              (isFirst
-                ? "[SYSTEM: grounding complete] You have just said the hand-off line, so do NOT repeat it. Begin the body relaxation now. "
-                : "[SYSTEM: next relaxation point] They have signalled they are ready to move on. Do NOT repeat or revisit the place you just gave them. ") +
-              `This turn covers ONE place and one place only: ${point.brief}. ` +
-              "Name the place, invite the softening, then ONE short line about how the letting-go FEELS there. Three sentences at the very most, said slowly, with about a second of pause between them. " +
-              "There is NO microphone in this phase: ask NOTHING, invite no reply, and never ask them to tell you when they are done — a button does that. " +
-              "No counting and no tensing anywhere: never say \"hold... two... three\", and never ask them to raise, squeeze, clench or press anything. This is noticing tension that is already there and letting it go. " +
-              "Then STOP and end your turn. Do NOT move on to another part of the body, do NOT summarise, and do NOT start on what is on their mind.",
-          },
-        ],
-      },
-    });
-    this.sendEvent({ type: "response.create" });
+      console.log(`[RealtimeVoice] Relaxation point: ${point.key} (clip)`);
+    void (async () => {
+      await this.speakClip(point.clip);
+      // A clip produces no response.done, so release the confirm button here —
+      // that is what response.done does for every live turn.
+      this.relaxationTurnActive = false;
+    })();
   }
 
   /**
@@ -2301,26 +3475,27 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    * user does can end this turn.
    */
   private speakRelaxationClose() {
-    if (__DEV__) console.log("[RealtimeVoice] Relaxation close");
-    this.pendingReframeHandoff = true;
-    const named = RELAXATION_POINTS.map((p) => p.key).join(", ");
-    this.sendEvent({
-      type: "conversation.item.create",
-      item: {
-        type: "message",
-        role: "system",
-        content: [
-          {
-            type: "input_text",
-            text:
-              "[SYSTEM: relaxation points done] This is the CLOSING turn of the body phase. " +
-              `Gather everything they have just softened — ${named} — naming each one as it is NOW ("your open hands, your loose jaw, your smooth brow, your shoulders low and easy"), and then widen it out: invite that same softness to spread through the rest of them, everywhere else they were holding. ` +
-              "Your own words, warm and unhurried, a few sentences at most. Ask NOTHING — there is no microphone here — and do not start on what is on their mind. Then stop.",
-          },
-        ],
-      },
-    });
-    this.sendEvent({ type: "response.create" });
+    if (__DEV__) console.log("[RealtimeVoice] Relaxation close (clip)");
+    this.relaxationClosing = true;
+    this.relaxationTurnActive = true;
+    // Nothing left to confirm — the summary gathers the four places and the app
+    // drives what follows, so the button goes away rather than sitting there inert.
+    this.setRelaxationPoint(null);
+    void (async () => {
+      await this.speakClip(RELAXATION_CLOSE_CLIP);
+      this.relaxationTurnActive = false;
+      // Phase 3's closing line is the last thing it says, and it asked nothing
+      // and offered no mic — so nothing the user does can end the phase. Drive
+      // Phase 4 from here.
+      //
+      // This used to be armed with pendingReframeHandoff and fired from the
+      // response.done handler. A clip has no response.done, so the completion
+      // of its audio IS the trigger now.
+      if (!this.isConnected || this.isSessionEnding || this.isEmergencyEnding) {
+        return;
+      }
+      this.startReframePhase();
+    })();
   }
 
   /**
@@ -2331,22 +3506,45 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
    * session. Mirrors startBodyPhase — fired on response.done, since a
    * response.create while one is in flight is rejected.
    *
-   * The opener carries the phrases checkForCognitivePhase looks for, so saying
-   * it is also what flips the on-screen phase to "Reframe" and brings the mic
-   * back (see COGNITIVE_PHASE_INDICATORS / SESSION_PHASES_WITH_MIC).
+   * PHASE 3 OWNS THE SCREEN UNTIL ITS SUMMARY IS FINISHED. The closing summary
+   * is the last thing Phase 3 says, so the phase must not move while it is still
+   * being spoken. settleBeforeNextTurn below waits for her audio to actually
+   * drain (not merely for the server to stop generating), and only then does
+   * sendReframeOpener move the phase and bring the mic back. Same shape as the
+   * grounding -> body seam in startBodyPhase.
    */
   private startReframePhase() {
-    this.pendingReframeHandoff = false;
     if (!this.isConnected || !this.ws) return;
     if (this.isSessionEnding || this.isEmergencyEnding) return;
     if (__DEV__)
       console.log("[RealtimeVoice] Relaxation complete - starting Phase 4");
+    // Phase 3's clips are done, so the live AI owns the speaker again. Clearing
+    // this BEFORE the seam gap means the engine is re-plumbed during the silence
+    // after the closing line rather than under Phase 4's first chunk — the same
+    // reason continueAfterBreathing does it there. See applyLiveSoundConfig.
+    this.scriptedAudioActive = false;
+    void this.applyLiveSoundConfig();
     void (async () => {
       // Same seam treatment as grounding -> body: let the closing line land and
       // leave a beat before asking what is on their mind.
       await this.settleBeforeNextTurn(
         SamsaraRealtimeService.REFRAME_SEAM_GAP_MS,
       );
+      // Normally already finished — the swap started a whole relaxation phase
+      // ago. Awaiting it matters only if the reconnect was slow: the opener's
+      // context note has to reach the socket that will actually answer, not the
+      // one about to be retired.
+      if (this.modelSwapPromise) {
+        await this.modelSwapPromise.catch(() => {});
+        this.modelSwapPromise = null;
+        // Open is not the same as configured: the opener's context note has to
+        // land on a socket that has had its session.created (and therefore its
+        // instructions), or it arrives before the model knows who it is.
+        await this.waitFor(
+          () => this.sessionReady,
+          SamsaraRealtimeService.SOCKET_READY_TIMEOUT_MS,
+        );
+      }
       if (!this.isConnected || this.isSessionEnding) return;
       this.sendReframeOpener();
     })();
@@ -2354,6 +3552,36 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
 
   /** The Phase 4 opener itself, sent once the Phase 3 seam has settled. */
   private sendReframeOpener() {
+    // Move the phase HERE, where the app knows for a fact that Phase 4 is
+    // starting because it is the thing starting it. checkForCognitivePhase
+    // also gets there by matching phrases in her transcript, but that is a
+    // guess: reword the opener and the match fails, and since "body" is a
+    // phase with no microphone (SESSION_PHASES_WITH_MIC) the user would be
+    // left in a phase that asks them a question and gives them no way to
+    // answer it. The phrase match stays as the LIVE variant's fallback, where
+    // nothing drives the phases.
+    this.setSessionPhase("reframe");
+    // Start the reframe's clock here too, and UNCONDITIONALLY: this call IS the
+    // start of Phase 4, so it is the only honest moment to start timing the
+    // minute the user gets. Deferring to whatever checkForCognitivePhase may
+    // already have set would hand them a short minute — Phase 3's closing summary
+    // says "your body is so much calmer", which is one of the phrases it matches,
+    // so the clock would have started back during the relaxation and a good part
+    // of the minute would be gone before they were ever asked a question.
+    this.hasReachedCognitivePhase = true;
+    this.cognitivePhaseStartTime = Date.now();
+    // The minute is SHOWN now (a full arc) but does not START now: it starts
+    // when the user first opens the mic — see beginUserTurn. Phase 4 opens with
+    // ~15s of pre-rendered question, and the pause after it belongs to the user
+    // thinking, not to their answer.
+    this.reframeBudgetStartMs = null;
+    this.publishFullReframeBudget();
+    // The opener is PRE-RENDERED (see REFRAME_OPENER_TEXT), so nothing is asked
+    // of the model here — but it still has to KNOW the question was asked, or
+    // the user's answer arrives with nothing in the transcript for it to be an
+    // answer to, and the model re-asks or re-greets. Phase 3's clips needed no
+    // such note because nothing downstream refers back to them; this one is the
+    // question the whole reframe hangs off.
     this.sendEvent({
       type: "conversation.item.create",
       item: {
@@ -2363,14 +3591,26 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
           {
             type: "input_text",
             text:
-              "[SYSTEM: relaxation complete] The body relaxation is finished, so do NOT repeat any of it and do not add more relaxation. Move into the final phase NOW. " +
-              'Say very close to exactly this, softly: "Your body is so much calmer now. What\'s been on your mind?" ' +
-              "Then STOP and end your turn and WAIT. The user has a microphone again from here and holds a button to speak, so a few seconds of silence is correct. Ask this ONE question only — do not stack a second one on top of it.",
+              "[SYSTEM: relaxation complete] The body relaxation is finished, so do NOT repeat any of it and do not add more relaxation. " +
+              "The app has JUST spoken Phase 4's opening question aloud, in your voice: " +
+              `"${REFRAME_OPENER_TEXT}" ` +
+              "Treat it as something YOU just said. Do NOT say it again, do NOT greet, and do NOT ask anything else yet — simply WAIT. " +
+              "The user has a microphone again from here — they tap to start recording and tap again to send, and the app keeps it open for at least thirty seconds so they cannot cut themselves short — so a good stretch of silence is correct and expected. When they answer, respond to what they actually said.",
           },
         ],
       },
     });
-    this.sendEvent({ type: "response.create" });
+    // No response.create: the clip IS the turn. Asking for a response here
+    // would have her speak over her own recording.
+    void (async () => {
+      await this.speakClip("reframeOpener");
+      // Hand the speaker back to the live AI. This is not optional: the whole
+      // reframe conversation is live from here, and scriptedAudioActive gates
+      // audio deltas — leaving it set would silently drop every word of every
+      // reply she makes for the rest of the session.
+      this.scriptedAudioActive = false;
+      void this.applyLiveSoundConfig();
+    })();
   }
 
   /**
@@ -2421,9 +3661,10 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         if (!this.deterministicBreathing) return;
 
         // The controller is about to set its OWN playback config (it plays the
-        // clips in "regular" mode on iOS, which voiceProcessing's AGC would duck).
-        // Forget ours so it is genuinely re-applied at the hand-off back.
-        this.appliedSoundConfig = null;
+        // clips in "regular" mode on iOS, which voiceProcessing's AGC would
+        // duck). Nothing to forget here any more: clip and live configs share
+        // one memo keyed by config (see applyEngineConfig), so the live config
+        // is genuinely re-applied at the hand-off back rather than assumed.
 
         await breathingController.start(DEFAULT_BREATHING_PLAN, {
           onPhase: (phase, durationMs) => {
@@ -2552,6 +3793,19 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     // Hand the audio engine back to the live AI's config NOW, in the silence
     // after the last cue clip — not when grounding's first chunk arrives.
     void this.applyLiveSoundConfig();
+    // The live AI owns the speaker again from here. Defensive: the greeting body
+    // clip clears this itself, but this is the one place the whole session
+    // funnels through on the way back to live speech, and a stuck flag here
+    // would silently drop every word of grounding.
+    this.scriptedAudioActive = false;
+    // Warm Phase 3's clips HERE. Grounding is minutes of back-and-forth in
+    // which the JS thread is idle while the user answers, so the iOS upsample
+    // (~1M string concatenations per clip) lands in dead time. Doing it any
+    // later — in startBodyPhase, say — would put that burst immediately before
+    // the first relaxation line, which is exactly where a hitch is audible.
+    clipPlayer
+      .preload([...RELAXATION_CLIPS, ...REFRAME_CLIPS])
+      .catch(() => {});
     this.slowVoiceForGrounding();
     this.sendEvent({
       type: "conversation.item.create",
@@ -2636,9 +3890,35 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
   }
 
   /**
-   * Check if AI has reached the cognitive restructuring phase
+   * Check if AI has reached the cognitive restructuring phase.
+   *
+   * Its real job is the SESSION TIMER: hasReachedCognitivePhase /
+   * cognitivePhaseStartTime are what stop the clock cutting the session off
+   * before the reframe has had its minute (see startSessionTimer).
+   *
+   * It must NOT move the on-screen phase in the TEST variant. Two reasons, and
+   * they compound:
+   *
+   *   1. It runs on `response.audio_transcript.done`, which fires when the
+   *      server finishes GENERATING her words — seconds before she finishes
+   *      SPEAKING them. Anything it moves, it moves early.
+   *   2. Its phrases ("body is calmer", "body is so much calmer") are things
+   *      she genuinely says in PHASE 3's closing summary, where she gathers the
+   *      four places and widens the softness out. So the summary that ends
+   *      Phase 3 was itself flipping the screen to Phase 4 — mid-sentence.
+   *
+   * So it is now LIVE-VARIANT ONLY. In the test variant every transition is
+   * DRIVEN by the app, which knows exactly when each phase starts
+   * (finishDeterministicBreathing, startBodyPhase, sendReframeOpener) and waits
+   * for her audio to drain first; sendReframeOpener sets the reframe clock there
+   * too. A phrase guess has nothing to add and can only ever be early. The live
+   * variant has no driven phases, so the guess stays as its only signal.
    */
   private checkForCognitivePhase(transcript: string) {
+    // The test variant drives Phase 4 itself and sets both the phase and the
+    // clock in sendReframeOpener, so there is nothing here for it to contribute —
+    // only harm it can do by firing on a phrase from an earlier phase.
+    if (this.variant === "test") return;
     if (this.hasReachedCognitivePhase) return;
 
     const lowerTranscript = transcript.toLowerCase();
@@ -2653,6 +3933,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         console.log("[RealtimeVoice] Reached cognitive restructuring phase");
       this.hasReachedCognitivePhase = true;
       this.cognitivePhaseStartTime = Date.now();
+      // Live variant only — the test variant returned at the top.
       this.setSessionPhase("reframe");
     }
   }
@@ -2742,10 +4023,6 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
       this.sessionTimer = null;
     }
 
-    if (this.wrapUpTimer) {
-      clearTimeout(this.wrapUpTimer);
-      this.wrapUpTimer = null;
-    }
 
     if (this.audioStreamInterval) {
       clearInterval(this.audioStreamInterval);
@@ -2764,37 +4041,24 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     }
 
     // Stop streaming playback if active
+    this.clearPlaybackWatch();
     if (this.isStreamingPlayback) {
       await this.stopStreamingPlayback();
     }
 
-    // Stop recording (platform-specific)
+    // Close the mic and delete this turn's recording. Usually a no-op — the mic
+    // is only open while the speak button is held — but a session can end
+    // mid-hold (timer, crisis, the user leaving), and that recording must not
+    // outlive it.
+    this.micTurnSeq++;
+    await this.stopTurnRecording({ flush: false });
+
     if (Platform.OS === "android") {
-      // Stop Android recording (expo-audio-stream)
-      if (this.androidRecordingSubscription) {
-        this.androidRecordingSubscription.remove();
-        this.androidRecordingSubscription = null;
-      }
-      try {
-        await ExpoPlayAudioStream.stopRecording();
-      } catch {
-        // Ignore
-      }
       // Fully destroy to release native resources
       try {
         ExpoPlayAudioStream.destroy();
       } catch {
         // Ignore
-      }
-    } else {
-      // Stop iOS recording (expo-av)
-      if (this.recording) {
-        try {
-          await this.recording.stopAndUnloadAsync();
-        } catch {
-          // Ignore
-        }
-        this.recording = null;
       }
     }
 
@@ -2827,16 +4091,43 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     this.isRecording = false;
     this.isPlayingAudio = false;
     this.isConnected = false;
+    // Drop the latch BEFORE emitting, so a stale tap cannot be replayed into
+    // the next session, and the screen sees the session go un-ready.
+    this.pendingStartRequest = false;
     this.sessionReady = false;
+    this.emitReady();
+    this.setBreathingCommitted(false);
     // Tear down the deterministic breathing program + return the orb to ambient.
     this.stopBreathingVisual();
+    // Silence any scripted clip still sounding and drop Phase 3's payloads.
+    // stopBreathingVisual reaches breathingController, which only releases the
+    // BREATHING clips (the player is shared, so it must not evict anyone
+    // else's) — the relaxation set is this file's to clean up.
+    clipPlayer.invalidate();
+    void clipPlayer.stopCurrent();
+    clipPlayer.release([
+      ...GREETING_CLIPS,
+      ...RELAXATION_CLIPS,
+      ...REFRAME_CLIPS,
+    ]);
+    this.scriptedAudioActive = false;
+    this.clipPlaybackUntilMs = 0;
     this.lastFileSize = 0;
+    this.micCaptureOpen = false;
     this.isUserSpeaking = false;
     this.hasActiveResponse = false;
     this.isEmergencyEnding = false;
     this.hasReachedCognitivePhase = false;
     this.cognitivePhaseStartTime = 0;
-    this.hasExtendedSession = false;
+    this.reframeBudgetStartMs = null;
+    this.relaxationClosing = false;
+    this.relaxationTurnActive = false;
+    this.pendingSessionClose = false;
+    this.closingLineRequested = false;
+    // Emit, so a screen still mounted after the session ends isn't left showing
+    // a confirm button for a place nobody is working on any more.
+    this.setRelaxationPoint(null);
+    this.stopReframeCountdown();
     this.isSessionCompleting = false;
 
     this.onStatusChange?.(SessionStatus.IDLE);
@@ -2882,6 +4173,7 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
     this.isStreamingPlayback = false;
     this.currentResponseId = null;
     this.streamingChunkCount = 0;
+    this.clearPlaybackWatch();
 
     // 3. Halt buffered (expo-av) playback instantly. Keep the currentSound
     //    reference so cleanup() can still unload it; stopAsync initiates the
@@ -2905,13 +4197,30 @@ SAFETY: If the user mentions self-harm or suicide, stop the exercises and say wa
         }
         ExpoPlayAudioStream.stopRecording().catch(() => {});
       } else if (this.recording) {
-        this.recording.stopAndUnloadAsync().catch(() => {});
+        const recording = this.recording;
         this.recording = null;
+        const uri = recording.getURI();
+        recording
+          .stopAndUnloadAsync()
+          .catch(() => {})
+          // Bin the turn's audio with it — a hard cutoff is the one path that
+          // could otherwise leave a recording on disk after the session is gone.
+          .then(() =>
+            uri
+              ? FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => {})
+              : undefined,
+          );
       }
     } catch {
       // Ignore
     }
     this.isRecording = false;
+    this.micCaptureOpen = false;
+    // Invalidate any mic open still coming up, so it closes itself on arrival
+    // instead of opening a recorder into a dead session.
+    this.micTurnSeq++;
+    this.stopReframeCountdown();
+    this.pendingSessionClose = false;
 
     // 5. Stop the iOS streamer interval and clear queued PCM chunks.
     if (this.audioStreamInterval) {

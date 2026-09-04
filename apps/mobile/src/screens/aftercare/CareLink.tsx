@@ -26,6 +26,7 @@ import {
   ArrowLeftIcon,
   PaperAirplaneIcon,
   PencilSquareIcon,
+  XMarkIcon,
 } from "../../primitives";
 import { IconButton } from "../../components/IconButton";
 import { Button } from "../../components/Button";
@@ -37,6 +38,8 @@ import { ProgressBar } from "../../components/ProgressBar";
 export interface CareLinkProps {
   /** Called when user goes back */
   onBack?: () => void;
+  /** Called when the user taps the close (X) button */
+  onClose?: () => void;
   /** Called when user sends the care link */
   onSendCareLink?: (message: string) => void;
   /** Called when user continues without sending */
@@ -58,6 +61,7 @@ const DEFAULT_MESSAGE = `Hey, do you have some time to chat today? I've been usi
 // ============================================
 export const CareLink: React.FC<CareLinkProps> = ({
   onBack,
+  onClose,
   onSendCareLink,
   onContinueWithoutSending,
   currentStep = 3,
@@ -125,7 +129,14 @@ export const CareLink: React.FC<CareLinkProps> = ({
             currentStep={currentStep}
             style={{ flex: 1, marginHorizontal: 12 }}
           />
-          <Box width={48} height={48} />
+          {/* Close on the RIGHT — same corner as every other aftercare screen. */}
+          <IconButton
+            icon={<XMarkIcon />}
+            variant="ghost"
+            size="medium"
+            onPress={onClose}
+            accessibilityLabel="Close"
+          />
         </Row>
 
         {/* Copy - Hide when editing to give more space */}

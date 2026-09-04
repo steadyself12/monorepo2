@@ -10,11 +10,11 @@ import {
   HomeIndicator,
   Row,
   Flex,
-  Box,
   GradientBackground,
   Typography,
   ArrowRightIcon,
   ArrowLeftIcon,
+  XMarkIcon,
 } from '../../primitives';
 import { IconButton } from '../../components/IconButton';
 import { ProgressBar } from '../../components/ProgressBar';
@@ -28,6 +28,8 @@ export interface FeelingsAfterProps {
   onNext?: (value: number) => void;
   /** Called when user goes back */
   onBack?: () => void;
+  /** Called when the user taps the close (X) button */
+  onClose?: () => void;
   /** Current step in the flow (1-indexed) */
   currentStep?: number;
   /** Total steps in the flow */
@@ -40,6 +42,7 @@ export interface FeelingsAfterProps {
 export const FeelingsAfter: React.FC<FeelingsAfterProps> = ({
   onNext,
   onBack,
+  onClose,
   currentStep = 2,
   totalSteps = 3,
 }) => {
@@ -51,7 +54,8 @@ export const FeelingsAfter: React.FC<FeelingsAfterProps> = ({
 
   return (
     <Screen>
-      {/* Header with Progress */}
+      {/* Header with Progress. Back on the left, close on the RIGHT — the same
+          corner as every other aftercare screen. */}
       <Row align="center" justify="space-between" px="default" py="xxs">
         <IconButton
           icon={<ArrowLeftIcon />}
@@ -65,7 +69,13 @@ export const FeelingsAfter: React.FC<FeelingsAfterProps> = ({
           currentStep={currentStep}
           style={{ flex: 1, marginHorizontal: 12 }}
         />
-        <Box width={48} height={48} />
+        <IconButton
+          icon={<XMarkIcon />}
+          variant="ghost"
+          size="medium"
+          onPress={onClose}
+          accessibilityLabel="Close"
+        />
       </Row>
 
       {/* Content */}

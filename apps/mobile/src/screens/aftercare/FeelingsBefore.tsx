@@ -51,8 +51,18 @@ export const FeelingsBefore: React.FC<FeelingsBeforeProps> = ({
 
   return (
     <Screen>
-      {/* Header with Progress + close button */}
+      {/* Header with Progress + close button. The X sits on the RIGHT across
+          every aftercare screen (and the Samsara session screen), so the way out
+          is always in the same corner; the left slot is the back arrow, or an
+          equal-sized spacer on the first step where there is nothing to go back
+          to. */}
       <Row align="center" justify="space-between" px="default" py="xxs">
+        <Box width={48} height={48} />
+        <ProgressBar
+          totalSteps={totalSteps}
+          currentStep={currentStep}
+          style={{ flex: 1, marginHorizontal: 12 }}
+        />
         <IconButton
           icon={<XMarkIcon />}
           variant="ghost"
@@ -60,12 +70,6 @@ export const FeelingsBefore: React.FC<FeelingsBeforeProps> = ({
           onPress={onClose}
           accessibilityLabel="Close"
         />
-        <ProgressBar
-          totalSteps={totalSteps}
-          currentStep={currentStep}
-          style={{ flex: 1, marginHorizontal: 12 }}
-        />
-        <Box width={48} height={48} />
       </Row>
 
       {/* Content */}

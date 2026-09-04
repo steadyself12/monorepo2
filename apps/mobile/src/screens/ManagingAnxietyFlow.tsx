@@ -16,9 +16,9 @@ import {
   JournalingStart,
   JournalingInput,
   JournalingComplete,
-  MeditationStart,
-  MeditationPlaying,
-  MeditationComplete,
+  MindfulnessSoundsStart,
+  MindfulnessSoundsPlaying,
+  MindfulnessSoundsComplete,
   AffirmationsStart,
   AffirmationsPractice,
   ReflectionJar,
@@ -33,8 +33,25 @@ import {
 } from "../services/hooks";
 import type { JournalEntry } from "../services/api";
 import { colors } from "../primitives";
-import { supabaseUrl } from "../../constants/supabase";
 import { track } from "../../lib/amplitude";
+import { supabaseUrl } from "../../constants/supabase";
+
+// ============================================
+// HELPERS
+// ============================================
+/**
+ * Exercise audio is stored in `exercise_library.media_url` as a path relative
+ * to the Supabase project (e.g. "/storage/v1/object/public/meditations/x.mp3")
+ * so the same row works against local, staging and production. The player needs
+ * an absolute URL, so join it to the configured project URL here. A row that
+ * already holds an absolute URL is passed through untouched.
+ */
+const resolveMediaUrl = (path: string | null | undefined): string | null => {
+  const trimmed = path?.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `${supabaseUrl.replace(/\/$/, "")}/${trimmed.replace(/^\//, "")}`;
+};
 
 // ============================================
 // TYPES
@@ -49,9 +66,9 @@ type MAScreen =
   | "journalingStart"
   | "journalingInput"
   | "journalingComplete"
-  | "meditationStart"
-  | "meditationPlaying"
-  | "meditationComplete"
+  | "soundsStart"
+  | "soundsPlaying"
+  | "soundsComplete"
   | "affirmationsStart"
   | "affirmationsPractice";
 
@@ -115,7 +132,13 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   // Exercise configurations from backend
   const journalingConfig = exercises?.journaling;
   const breathingConfig = exercises?.breathing;
+
+  // Mindfulness Sounds: one assigned sound per program day, carried on the
+  // day's `meditation` exercise row. `media_url` is stored as a path relative
+  // to the Supabase project, so resolve it to an absolute URL for the player.
   const meditationExercise = exercises?.meditation;
+  const soundUrl = resolveMediaUrl(meditationExercise?.media_url);
+
 
   // Auto-start program if user hasn't started yet
   useEffect(() => {
@@ -128,6 +151,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
   useEffect(() => {
     track("Program_DayStarted", { day: currentDay, total_days: totalDays });
   }, []);
+
 
   // Load completed exercises from backend when day changes
   // Also ensures completeDay() is called if all 4 exercises are done but day wasn't marked complete
@@ -276,6 +300,28 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     }).catch((err) => __DEV__ && console.error(err));
   };
 
+  // Playing the day's sound to the end is what finishes this exercise for the
+  // 4/4 program gate. It is still logged as "meditation": that is the slot this
+  // exercise occupies in the `exercise_type` enum, in activity_log, and in the
+  // existing analytics funnel.
+  const handleSoundComplete = async () => {
+    track("Meditation_Completed", {
+      day: currentDay,
+      title: meditationExercise?.title ?? null,
+    });
+
+    if (!completedExercises.has("meditation")) {
+      await handleExerciseComplete("meditation", {
+        type: "mindfulness_sound",
+        exerciseId: meditationExercise?.id ?? null,
+        title: meditationExercise?.title ?? null,
+        durationMinutes: meditationExercise?.duration_minutes ?? null,
+      });
+    }
+
+    setCurrentScreen("soundsComplete");
+  };
+
   const handleBack = () => {
     // Navigate back through the flow
     switch (currentScreen) {
@@ -307,10 +353,11 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
         // Viewing a past reflection in the fancy card; back returns to the jar.
         setCurrentScreen("reflectionJar");
         break;
-      case "meditationPlaying":
-        setCurrentScreen("meditationStart");
+      case "soundsPlaying":
+        setCurrentScreen("soundsStart");
         break;
-      case "meditationComplete":
+      case "soundsStart":
+      case "soundsComplete":
         setCurrentScreen("home");
         break;
       case "affirmationsPractice":
@@ -323,36 +370,40 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
     }
   };
 
+  // The hub. Rendered for both the "home" screen and the default case, so it
+  // only needs describing once.
+  const renderHome = () => (
+    <MAHome
+      userName={userName}
+      currentDay={currentDay}
+      totalDays={totalDays}
+      completedCount={todayCompletedCount}
+      onBack={handleBack}
+      onExercisePress={(exercise) => {
+        switch (exercise) {
+          case "breathing":
+            setCurrentScreen("breathingStart");
+            break;
+          case "journalling":
+            setCurrentScreen("journalingStart");
+            break;
+          case "meditation":
+            setCurrentScreen("soundsStart");
+            break;
+          case "reframe":
+            setCurrentScreen("affirmationsStart");
+            break;
+        }
+      }}
+      onCompletedPress={() => onExit?.()}
+    />
+  );
+
   // Navigate based on current screen
   const renderScreen = () => {
     switch (currentScreen) {
       case "home":
-        return (
-          <MAHome
-            userName={userName}
-            currentDay={currentDay}
-            totalDays={totalDays}
-            completedCount={todayCompletedCount}
-            onBack={handleBack}
-            onExercisePress={(exercise) => {
-              switch (exercise) {
-                case "breathing":
-                  setCurrentScreen("breathingStart");
-                  break;
-                case "journalling":
-                  setCurrentScreen("journalingStart");
-                  break;
-                case "meditation":
-                  setCurrentScreen("meditationStart");
-                  break;
-                case "reframe":
-                  setCurrentScreen("affirmationsStart");
-                  break;
-              }
-            }}
-            onCompletedPress={() => onExit?.()}
-          />
-        );
+        return renderHome();
 
       case "breathingStart":
         return (
@@ -530,61 +581,47 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
           />
         );
 
-      case "meditationStart":
+      case "soundsStart":
         return (
-          <MeditationStart
+          <MindfulnessSoundsStart
+            soundTitle={meditationExercise?.title}
+            soundDescription={meditationExercise?.description}
+            durationMinutes={meditationExercise?.duration_minutes}
+            hasSound={Boolean(soundUrl)}
             onBack={handleBack}
             onBegin={() => {
               handleExerciseStart("meditation");
-              setCurrentScreen("meditationPlaying");
+              track("Meditation_Started", {
+                day: currentDay,
+                title: meditationExercise?.title ?? null,
+              });
+              setCurrentScreen("soundsPlaying");
             }}
           />
         );
 
-      case "meditationPlaying":
-        // Extract category from meditation config
-        const meditationCategory =
-          meditationExercise?.meditation_config?.category || "breath_focus";
-        // Construct full audio URL from relative path (encode spaces in filename)
-        const audioUrl = meditationExercise?.media_url
-          ? `${supabaseUrl}${meditationExercise.media_url}`.replace(/ /g, "%20")
-          : null;
-        if (__DEV__) console.log("[MeditationPlaying] audioUrl:", audioUrl);
+      case "soundsPlaying":
         return (
-          <MeditationPlaying
-            title={meditationExercise?.title || "Guided Meditation"}
-            subtitle={meditationExercise?.description || "Guided meditation"}
-            totalDuration={(meditationExercise?.duration_minutes || 3) * 60}
-            category={meditationCategory}
-            audioUrl={audioUrl}
+          <MindfulnessSoundsPlaying
+            title={meditationExercise?.title ?? "Today's sound"}
+            audioUrl={soundUrl}
+            totalDuration={(meditationExercise?.duration_minutes ?? 0) * 60}
             onBack={handleBack}
-            onComplete={() => setCurrentScreen("meditationComplete")}
+            onComplete={handleSoundComplete}
           />
         );
 
-      case "meditationComplete":
+      case "soundsComplete":
         return (
-          <MeditationComplete
+          <MindfulnessSoundsComplete
             onNextExercise={() => {
-              handleExerciseComplete("meditation", {
-                type: "meditation",
-                category:
-                  meditationExercise?.meditation_config?.category ||
-                  "breath_focus",
-                title: meditationExercise?.title,
-                durationMinutes: meditationExercise?.duration_minutes || 5,
-              });
-              trackExerciseSessionComplete("meditation", "go_to_next_exercise");
+              trackExerciseSessionComplete(
+                "meditation",
+                "go_to_next_exercise",
+              );
               setCurrentScreen("home");
             }}
             onBackToPlan={() => {
-              handleExerciseComplete("meditation", {
-                type: "meditation",
-                category:
-                  meditationExercise?.meditation_config?.category ||
-                  "breath_focus",
-                durationMinutes: meditationExercise?.duration_minutes || 5,
-              });
               trackExerciseSessionComplete("meditation", "back_to_todays_plan");
               setCurrentScreen("home");
             }}
@@ -620,32 +657,7 @@ export const ManagingAnxietyFlow: React.FC<ManagingAnxietyFlowProps> = ({
         );
 
       default:
-        return (
-          <MAHome
-            userName={userName}
-            currentDay={currentDay}
-            totalDays={totalDays}
-            completedCount={todayCompletedCount}
-            onBack={handleBack}
-            onExercisePress={(exercise) => {
-              switch (exercise) {
-                case "breathing":
-                  setCurrentScreen("breathingStart");
-                  break;
-                case "journalling":
-                  setCurrentScreen("journalingStart");
-                  break;
-                case "meditation":
-                  setCurrentScreen("meditationStart");
-                  break;
-                case "reframe":
-                  setCurrentScreen("affirmationsStart");
-                  break;
-              }
-            }}
-            onCompletedPress={() => onExit?.()}
-          />
-        );
+        return renderHome();
     }
   };
 

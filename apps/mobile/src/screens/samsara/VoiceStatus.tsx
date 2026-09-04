@@ -2,10 +2,11 @@
  * Voice Mode status UI for SamsaraVoiceInput.
  *
  * Two pieces:
- *  - <MicrophoneButton>: the white hold-to-speak button. Idle/processing/
- *    speaking = solid white circle with a dark mic; holding = purple circle
- *    with a white mic (scaled up); speaking also pulses an accent ring; not
- *    yet connected = dimmed.
+ *  - <MicrophoneButton>: the white mic button. Idle/processing/speaking =
+ *    solid white circle with a dark mic; holding = purple circle with a white
+ *    mic (scaled up); speaking also pulses an accent ring; not yet connected =
+ *    dimmed. Samsara drives it as hold-to-speak (onPressIn/onPressOut); pass
+ *    `onPress` instead for a tap-to-toggle button (affirmations recording).
  *  - <VoiceStatusLine>: the line beneath the button. Before the user's first
  *    voice interaction it shows the instructional "conversation prompt" text;
  *    after that it disappears and is replaced by a state-driven animation:
@@ -19,6 +20,7 @@
  */
 import React, { useEffect } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import Svg, { Circle } from "react-native-svg";
 import Animated, {
   useSharedValue,
   useAnimatedStyle,
@@ -37,6 +39,12 @@ import { colors, MicrophoneIconSolid } from "../../primitives";
 export type VoiceButtonMode =
   | "idle"
   | "holding"
+  // Recording, but the send is LOCKED — Samsara's Phase 4 holds the mic open
+  // for a minimum before it will take the turn. Identical to "holding" in every
+  // way but colour: grey while locked, purple once it can be sent. The button
+  // is the progress indicator, so the moment it turns purple IS the moment the
+  // tap starts working.
+  | "holdingLocked"
   | "speaking"
   | "processing"
   | "disabled";
@@ -44,8 +52,18 @@ export type VoiceButtonMode =
 export interface MicrophoneButtonProps {
   mode: VoiceButtonMode;
   disabled: boolean;
-  onPressIn: () => void;
-  onPressOut: () => void;
+  /** Hold-to-speak: fires on touch-down. Ignored when `onPress` is given. */
+  onPressIn?: () => void;
+  /** Hold-to-speak: fires on release. Ignored when `onPress` is given. */
+  onPressOut?: () => void;
+  /**
+   * Tap-to-toggle: fires once per completed tap, and takes over from
+   * onPressIn/onPressOut when set. Use this for start/stop recording, where a
+   * press that slides off the button should do nothing rather than commit.
+   * The "holding" mode is still the visual for "capturing" in this mode — the
+   * purple, expanded button with its ring — it just isn't literally held.
+   */
+  onPress?: () => void;
   accessibilityLabel: string;
   /** Scale the button grows to while held. Default 1.08 (Samsara). Use a
    *  larger value for a more pronounced expansion. */
@@ -53,10 +71,26 @@ export interface MicrophoneButtonProps {
   /** Show the expanding accent ring while held (the same ring Samsara shows
    *  while the AI speaks). Default false so Samsara is unchanged. */
   glowOnHold?: boolean;
+  /**
+   * A bounded amount of speaking time left, as a fraction from 1 (full) to 0
+   * (spent). Draws a depleting arc just outside the button so the user can pace
+   * themselves. Samsara's Phase 4 is the only caller: it is one minute to say
+   * what is wrong, and a boundary the user can SEE is kinder than one that
+   * simply arrives.
+   *
+   * undefined = no boundary, no arc. Every other caller leaves it unset.
+   */
+  countdownProgress?: number;
 }
 
 const BUTTON_SIZE = 96;
 const MIC_ICON_SIZE = 34;
+// Countdown arc: sits in the gap between the button edge and the accent ring's
+// resting size, so the two never collide.
+const COUNTDOWN_STROKE = 3;
+const COUNTDOWN_SIZE = BUTTON_SIZE + 14;
+const COUNTDOWN_RADIUS = (COUNTDOWN_SIZE - COUNTDOWN_STROKE) / 2;
+const COUNTDOWN_CIRCUMFERENCE = 2 * Math.PI * COUNTDOWN_RADIUS;
 const EASE = Easing.bezier(0.35, 0, 0.65, 1);
 
 export const MicrophoneButton: React.FC<MicrophoneButtonProps> = ({
@@ -64,11 +98,14 @@ export const MicrophoneButton: React.FC<MicrophoneButtonProps> = ({
   disabled,
   onPressIn,
   onPressOut,
+  onPress,
   accessibilityLabel,
   holdExpansion = 1.08,
   glowOnHold = false,
+  countdownProgress,
 }) => {
-  const isHolding = mode === "holding";
+  const isLocked = mode === "holdingLocked";
+  const isHolding = mode === "holding" || isLocked;
   const isSpeaking = mode === "speaking";
   const isDisabled = mode === "disabled";
   // The expanding accent ring shows while Samsara speaks, or — when opted in
@@ -118,12 +155,16 @@ export const MicrophoneButton: React.FC<MicrophoneButtonProps> = ({
     transform: [{ scale: holdScale.value }],
   }));
 
-  // Filled background + icon color per mode.
-  const filled = isHolding; // white button with dark mic otherwise; purple when holding
-  const bgColor = isHolding ? colors.primary.purple : colors.product.white;
-  const micColor = isHolding
+  // Filled background + icon color per mode. Recording is a filled button with
+  // a white mic; it is GREY while the turn cannot yet be sent and purple once
+  // it can. Everything else is the white button with a dark mic.
+  const filled = isHolding;
+  const bgColor = !isHolding
     ? colors.product.white
-    : colors.product.black;
+    : isLocked
+      ? colors.neutralDark[400]
+      : colors.primary.purple;
+  const micColor = isHolding ? colors.product.white : colors.product.black;
 
   return (
     <View
@@ -134,6 +175,51 @@ export const MicrophoneButton: React.FC<MicrophoneButtonProps> = ({
         justifyContent: "center",
       }}
     >
+      {/* Countdown arc — a bounded amount of speaking time, depleting clockwise
+          from the top. Rendered behind everything and non-interactive. */}
+      {countdownProgress !== undefined && (
+        <View
+          pointerEvents="none"
+          style={[
+            StyleSheet.absoluteFill,
+            { alignItems: "center", justifyContent: "center" },
+          ]}
+        >
+          <Svg
+            width={COUNTDOWN_SIZE}
+            height={COUNTDOWN_SIZE}
+            // Start the arc at 12 o'clock rather than 3.
+            style={{ transform: [{ rotate: "-90deg" }] }}
+          >
+            {/* Track: the full minute, dim. */}
+            <Circle
+              cx={COUNTDOWN_SIZE / 2}
+              cy={COUNTDOWN_SIZE / 2}
+              r={COUNTDOWN_RADIUS}
+              stroke={colors.text.tertiary}
+              strokeWidth={COUNTDOWN_STROKE}
+              fill="none"
+              opacity={0.25}
+            />
+            {/* Remaining: what is left of it. */}
+            <Circle
+              cx={COUNTDOWN_SIZE / 2}
+              cy={COUNTDOWN_SIZE / 2}
+              r={COUNTDOWN_RADIUS}
+              stroke={colors.accent.purple}
+              strokeWidth={COUNTDOWN_STROKE}
+              fill="none"
+              strokeLinecap="round"
+              strokeDasharray={COUNTDOWN_CIRCUMFERENCE}
+              strokeDashoffset={
+                COUNTDOWN_CIRCUMFERENCE *
+                (1 - Math.max(0, Math.min(1, countdownProgress)))
+              }
+            />
+          </Svg>
+        </View>
+      )}
+
       {/* Accent ring (behind the button) — while Samsara speaks, or while the
           user holds when glowOnHold is set. */}
       {showRing && (
@@ -163,8 +249,9 @@ export const MicrophoneButton: React.FC<MicrophoneButtonProps> = ({
       <Animated.View style={holdStyle}>
         <Pressable
           disabled={disabled}
-          onPressIn={onPressIn}
-          onPressOut={onPressOut}
+          onPress={onPress}
+          onPressIn={onPress ? undefined : onPressIn}
+          onPressOut={onPress ? undefined : onPressOut}
           style={({ pressed }) => [
             styles.button,
             { backgroundColor: bgColor },

@@ -18,15 +18,16 @@ export type { BreathingAnimationProps, PhaseDurations } from './BreathingAnimati
 export { BreathingComplete } from './BreathingComplete';
 export type { BreathingCompleteProps } from './BreathingComplete';
 
-// Meditation Flow
-export { MeditationStart } from './MeditationStart';
-export type { MeditationStartProps } from './MeditationStart';
+// Mindfulness Sounds (replaced the Confidence Garden): one ambient sound per
+// program day, streamed from Supabase Storage.
+export { MindfulnessSoundsStart } from './MindfulnessSoundsStart';
+export type { MindfulnessSoundsStartProps } from './MindfulnessSoundsStart';
 
-export { MeditationPlaying } from './MeditationPlaying';
-export type { MeditationPlayingProps } from './MeditationPlaying';
+export { MindfulnessSoundsPlaying } from './MindfulnessSoundsPlaying';
+export type { MindfulnessSoundsPlayingProps } from './MindfulnessSoundsPlaying';
 
-export { MeditationComplete } from './MeditationComplete';
-export type { MeditationCompleteProps } from './MeditationComplete';
+export { MindfulnessSoundsComplete } from './MindfulnessSoundsComplete';
+export type { MindfulnessSoundsCompleteProps } from './MindfulnessSoundsComplete';
 
 // Journaling Flow
 export { JournalingStart } from './JournalingStart';

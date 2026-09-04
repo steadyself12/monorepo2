@@ -10,7 +10,8 @@ export const colors = {
   // PRIMARY COLORS
   // ============================================
   primary: {
-    /** Primary purple - used for Samsara, effortless and guided meditation */
+    /** Primary purple - used for Samsara, effortless and the affirmation
+     *  exercise */
     purple: '#5E47E2',
     /** Primary blue - used for managing anxiety */
     blue: '#3077FD',
@@ -20,12 +21,12 @@ export const colors = {
   // SECONDARY COLORS
   // ============================================
   secondary: {
-    /** Deep violet - used for Samsara, effortless and guided meditation */
+    /** Deep violet - used for Samsara, effortless and affirmations */
     deepViolet: '#5239B8',
     /** Amber - used for journalling */
     amber: '#F4A528',
-    /** Green - used for affirmations. Taken from the logo's green so the
-     *  exercise ties back to the brand mark. */
+    /** Green - used for Mindfulness sounds (formerly the Confidence garden,
+     *  and guided meditation before that). Taken from the logo's green. */
     green: '#3DC754',
     /** Sunrise beige - used for accents on orb glow and light aspects of theme */
     sunriseBeige: '#E8C8A0',
@@ -35,7 +36,7 @@ export const colors = {
   // GRADIENT COLORS (Type A)
   // ============================================
   gradientA: {
-    /** Gradient A purple - for Samsara, effortless and guided meditation */
+    /** Gradient A purple - for Samsara, effortless and affirmations */
     purple: {
       start: '#5239B8',
       end: '#9179FF',
@@ -55,6 +56,11 @@ export const colors = {
       start: '#F4A528',
       end: '#FFD280',
     },
+    /** Gradient A green - for Mindfulness sounds */
+    green: {
+      start: '#2E9E48',
+      end: '#6FE58C',
+    },
   },
 
   // ============================================
@@ -66,7 +72,7 @@ export const colors = {
       start: '#5E85FF',
       end: '#85A3FF',
     },
-    /** Gradient B purple - for Samsara, effortless and guided meditation */
+    /** Gradient B purple - for Samsara, effortless and affirmations */
     purple: {
       start: '#6A47FF',
       end: '#9A7FFF',

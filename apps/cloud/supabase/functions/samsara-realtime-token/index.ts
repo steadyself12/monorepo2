@@ -23,13 +23,47 @@ serve(async (req) => {
       throw new Error("OPENAI_API_KEY not configured");
     }
 
+    // WHICH MODEL. The session runs on TWO models, one at a time: the grounding
+    // half on `gpt-realtime-2.1-mini` and the reframe half on the full
+    // `gpt-realtime-2.1`. A Realtime session's model is fixed at connection —
+    // `session.update` cannot change it — so the client mints a second token
+    // mid-session and reconnects. See swapToReframeModel in
+    // samsaraRealtimeService.ts.
+    //
+    // ALLOWLISTED, not passed through. The client picks from these two names
+    // only: this endpoint mints spend against our OpenAI key, so an arbitrary
+    // client-supplied model would let a caller select whatever is priciest.
+    const DEFAULT_MODEL = "gpt-realtime-2.1";
+    const ALLOWED_MODELS = new Set([
+      "gpt-realtime-2.1",
+      "gpt-realtime-2.1-mini",
+    ]);
+
+    let requestedModel: unknown;
+    try {
+      const body = await req.json();
+      requestedModel = body?.model;
+    } catch {
+      // No body (or not JSON) — the caller wants the default.
+    }
+
+    const REALTIME_MODEL =
+      typeof requestedModel === "string" && ALLOWED_MODELS.has(requestedModel)
+        ? requestedModel
+        : DEFAULT_MODEL;
+
+    if (requestedModel && REALTIME_MODEL !== requestedModel) {
+      console.warn(
+        `Rejected model "${requestedModel}" — falling back to ${DEFAULT_MODEL}`,
+      );
+    }
+
     // Request an ephemeral client secret from OpenAI Realtime API.
     // NOTE: The /v1/realtime/sessions endpoint was removed at GA; the current
     // endpoint is /v1/realtime/client_secrets. We mint a minimal session here
     // (just model + voice); the mobile client sends a full `session.update`
     // over the WebSocket with instructions, transcription, and turn_detection,
     // so those don't need to be set server-side.
-    const REALTIME_MODEL = "gpt-realtime-2.1"; // GA realtime model (gpt-4o-mini-realtime-preview is deprecated)
     const response = await fetch(
       "https://api.openai.com/v1/realtime/client_secrets",
       {

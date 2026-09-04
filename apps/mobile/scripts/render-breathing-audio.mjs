@@ -93,6 +93,89 @@ const CLIPS = [
   { file: "breathing-affirm-4.wav", text: "The tightness is letting go on its own." },
   { file: "breathing-affirm-5.wav", text: "Nothing else needs you right now." },
   { file: "breathing-affirm-6.wav", text: "The calm is already arriving." },
+
+  // ── PHASE 3 — BODY (letting the tension go) ────────────────────────────────
+  // Phase 3 is the strongest case in the whole session for pre-rendering: it
+  // has NO microphone, the four places are fixed and always in this order, the
+  // user paces it with a "Done" button, and the closing line gathers a FIXED
+  // list. Nothing in the phase depends on anything the user said, so the live
+  // model was being paid gpt-realtime's audio-output rate (never cacheable) to
+  // improvise a script it had no latitude in — ~76s of speech, 23% of
+  // everything Samsara says in a session.
+  //
+  // Text follows promptTest.md's "Phase 3 — BODY" spec, which supplies the
+  // shoulders, eyebrows and closing lines verbatim; jaw and fingers are written
+  // to the same shape from the RELAXATION_POINTS briefs in
+  // samsaraRealtimeService. Each is the spec's small fixed shape: name the
+  // place, invite the softening, then ONE line about how the letting-go FEELS
+  // there. Three sentences at the very most. Each "..." is a real ~1s beat.
+  //
+  // NO counting and NO tensing anywhere — this is noticing tension that is
+  // already there, not tense-and-release. And they ask NOTHING: there is no
+  // microphone in this phase, so a question would point at a control that isn't
+  // on screen.
+  {
+    file: "relax-shoulders.wav",
+    text: "Notice your shoulders... wherever they're sitting right now. Let them drop... and a little more. Feel how much they were carrying.",
+  },
+  {
+    file: "relax-eyebrows.wav",
+    text: "Now your eyebrows... so much gathers there without you ever noticing. Let them smooth out, and the space between them go soft.",
+  },
+  {
+    file: "relax-jaw.wav",
+    text: "And your jaw... let your teeth come apart. Let it hang loose, and heavy. It has been held tight all day.",
+  },
+  {
+    file: "relax-fingers.wav",
+    text: "Now your hands... let your fingers fall open. Soft, and still. There is nothing for them to hold onto now.",
+  },
+  // The closing turn: gather every place they have softened — naming each as it
+  // is NOW — and widen it out to the whole body. The four places are always the
+  // same four, in the same order, so this line is as fixed as the rest.
+  {
+    file: "relax-close.wav",
+    text: "Feel all of it now — your open hands, your loose jaw, your smooth brow, your shoulders low and easy... and let that same softness spread through the rest of you. Everywhere you were holding, let it go.",
+  },
+
+  // ── PHASE 4 — REFRAME, the verbatim opener ─────────────────────────────────
+  // promptTest.md marks this line VERBATIM and the app already instructed her
+  // to "say very close to exactly this", so it was a constant being generated
+  // fresh every session — ~23s of premium audio to read a fixed sentence.
+  //
+  // CANONICAL TEXT. The code and the prompt had drifted: promptTest.md carried
+  // the closing "You've got about a minute, and it's yours." and
+  // sendReframeOpener had dropped it. The fuller version wins because
+  // startReframeCountdown puts a visible countdown on the microphone, and this
+  // is the sentence that tells the user what that countdown is. Both sides now
+  // point at this clip, so they cannot drift again.
+  //
+  // THE NUMBER HERE IS LOAD-BEARING: it must match REFRAME_BUDGET_MS in
+  // samsaraRealtimeService.ts. Change one and you must re-render this clip.
+  {
+    file: "reframe-opener.wav",
+    text: "Your body is so much calmer now. So tell me what's been on your mind — talking about it helps, and I might be able to offer you a different way of looking at it. You've got about a minute, and it's yours. Think about what you want to say, and think about how you're feeling right now... and fully open up to me. Take your time, and start when you're ready.",
+  },
+
+  // ── PHASE 1 — the opening greeting ─────────────────────────────────────────
+  // The greeting is constant EXCEPT the user's first name, so it is split at the
+  // name rather than pre-rendered whole:
+  //
+  //   "Hey... {name}..."   <- live, ~2s, the only part that varies
+  //   greet-body.wav       <- pre-rendered, ~13s, identical every session
+  //
+  // Splitting here takes ~87% of the block with no per-user audio to render,
+  // cache or invalidate. A three-way split with the name as its own clip would
+  // need a server-side renderer and a per-user cache to buy the last ~2s, and a
+  // one-word live turn costs a whole network round-trip anyway.
+  //
+  // When there is NO name, greet-hey.wav is played instead and the greeting is
+  // fully pre-rendered — nothing is asked of the model at all.
+  { file: "greet-hey.wav", text: "Hey..." },
+  {
+    file: "greet-body.wav",
+    text: "I am here with you. We will start with a simple breathing practice, and then move on to some grounding and relaxation and reframing.",
+  },
 ];
 
 // `--only=inhale,hold` renders just the clips whose filename contains one of

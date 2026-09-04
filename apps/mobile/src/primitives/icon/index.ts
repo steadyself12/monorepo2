@@ -15,3 +15,7 @@ export type { YinYangIconProps } from './YinYangIcon';
 
 export { SproutIcon } from './SproutIcon';
 export type { SproutIconProps } from './SproutIcon';
+
+export { TreeIcon } from './TreeIcon';
+export type { TreeIconProps } from './TreeIcon';
+

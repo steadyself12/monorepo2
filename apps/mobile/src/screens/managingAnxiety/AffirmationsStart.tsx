@@ -4,7 +4,7 @@
  * Introduction screen for the affirmations practice: the user holds the mic
  * to speak each "I am …" affirmation aloud, releasing to move on. Replaces
  * the former 5-4-3-2-1 grounding intro. Black background with a glowing
- * green glassmorphic card — green is the affirmations colour, matching the
+ * purple glassmorphic card — purple is the affirmations colour, matching the
  * exercise's card on MAHome.
  */
 import React from "react";
@@ -24,10 +24,11 @@ import {
 import { IconButton } from "../../components/IconButton";
 import { Button } from "../../components/Button";
 
-// Glassmorphic green card surface: translucent green fill + a faint green
-// hairline edge so it reads as frosted glass over the black background.
-const GLASS_BG = "rgba(61, 199, 84, 0.10)";
-const GLASS_BORDER = "rgba(61, 199, 84, 0.28)";
+// Glassmorphic purple card surface: translucent purple fill + a faint purple
+// hairline edge so it reads as frosted glass over the black background. Built
+// from accent purple (#A38DF2), the affirmations accent.
+const GLASS_BG = "rgba(163, 141, 242, 0.10)";
+const GLASS_BORDER = "rgba(163, 141, 242, 0.28)";
 
 // ============================================
 // TYPES
@@ -59,7 +60,7 @@ export const AffirmationsStart: React.FC<AffirmationsStartProps> = ({
         />
       </Row>
 
-      {/* Content Card - glowing green glassmorphic panel */}
+      {/* Content Card - glowing purple glassmorphic panel */}
       <Flex flex={1} px="default" py="xl">
         <Box
           borderRadius={radius.card}
@@ -75,7 +76,7 @@ export const AffirmationsStart: React.FC<AffirmationsStartProps> = ({
         >
           {/* Icon */}
           <Box mb="default">
-            <HeartIcon size={60} color={colors.secondary.green} />
+            <HeartIcon size={60} color={colors.accent.purple} />
           </Box>
 
           {/* Title */}
@@ -88,10 +89,10 @@ export const AffirmationsStart: React.FC<AffirmationsStartProps> = ({
             Hold the mic and speak each one aloud. Release to move on.
           </Typography>
 
-          {/* Glowing green gradient filling the card */}
-          <GradientEllipse color="green" size={620} style={{ bottom: -160, right: -180 }} />
+          {/* Glowing purple gradient filling the card */}
+          <GradientEllipse color="purple" size={620} style={{ bottom: -160, right: -180 }} />
           <GradientEllipse
-            color="green"
+            color="purple"
             size={360}
             style={{ bottom: -40, right: -40, opacity: 0.7 }}
           />

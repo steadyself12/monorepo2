@@ -72,9 +72,7 @@ export type AppStep =
   | "settings"
   | "helpline"
   | "managingAnxiety"
-  | "samsara"
-  // Reassurance-first TEST Samsara, opened from the home header TEST pill.
-  | "samsaraTest";
+  | "samsara";
 
 export interface OnboardingFlowProps {
   /** Called when onboarding is complete */
@@ -573,7 +571,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
         break;
       case "managingAnxiety":
       case "samsara":
-      case "samsaraTest":
         // Refetch progress when returning from flows that may update it
         refetchProgress();
         navigateTo("home");
@@ -740,7 +737,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
             onSettings={() => navigateTo("settings")}
             onHelp={() => navigateTo("helpline")}
             onSamsara={() => navigateTo("samsara")}
-            onTestSamsara={() => navigateTo("samsaraTest")}
             dayProgress={dayProgress}
             topicTitle="Managing Anxiety"
             topicSubtitle="Your journey to a calmer mind"
@@ -772,17 +768,6 @@ export const OnboardingFlow: React.FC<OnboardingFlowProps> = ({
       case "samsara":
         return (
           <SamsaraFlow
-            onExit={handleBack}
-            onComplete={handleBack}
-            onStartSession={() => navigateTo("managingAnxiety")}
-            onEmergency={() => navigateTo("helpline")}
-          />
-        );
-
-      case "samsaraTest":
-        return (
-          <SamsaraFlow
-            variant="test"
             onExit={handleBack}
             onComplete={handleBack}
             onStartSession={() => navigateTo("managingAnxiety")}

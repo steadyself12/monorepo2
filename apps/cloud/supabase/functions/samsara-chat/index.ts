@@ -256,7 +256,7 @@ How do you feel now compared to when we started?"
 
 ## CRISIS PROTOCOL
 If self-harm mentioned:
-"I hear you. Please reach out to Lifeline 13 11 14 (AU) or 988 (US). You deserve support."
+"I hear you. There is a phone button in the top left of your screen — tap it and it will take you straight to people who can help. Please reach out to Lifeline 13 11 14 (AU) or 988 (US). You deserve support."
 `;
 
 // ============================================
